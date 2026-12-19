@@ -1,0 +1,11 @@
+{
+ "page": "index.html",
+ "url": null,
+ "root": null,
+ "kind": "software",
+ "category": "Generador de vídeo e imagen",
+ "primary": "Generar",
+ "rounds": 3,
+ "start": "2026-12-19T14:31:13.463Z",
+ "by": "gate.mjs --start"
+}

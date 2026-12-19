@@ -1,0 +1,5 @@
+Fuentes locales incluidas (todas SIL Open Font License 1.1):
+- Archivo Expanded Black (Google Fonts, familia Archivo) -> Archivo-ExpandedBlack.ttf
+- Inter Regular/Medium/SemiBold/Bold (Google Fonts, familia Inter)
+Textos de licencia: https://openfontlicense.org / https://scripts.sil.org/OFL
+Se usan como aproximación tipográfica de la referencia; no se redistribuyen comercialmente aquí.
