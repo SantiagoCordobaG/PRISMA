@@ -19,6 +19,29 @@ Fuera de alcance: publicación, cambios de cuenta o infraestructura en Vercel, l
 - `node /tmp/opencode/prisma-next-ueeEHnBd/browser.cjs` → 0, marca, navegación, DotGrid/fallback, opciones y controles, sesión, vistas 390 y 1440 sin desbordes. Conservar capturas y logs. Verificar que las rutas privadas no generan sin autorización.
 - Riesgos: disponibilidad/credenciales del proveedor, tiempos de generación, caducidad del resultado, recorte por tamaño, protección temporal con contraseña compartida sin cuota persistente. No usar el servidor estático de v2 con secretos presentes.
 
+## Operación v3 · 502 en SOUL V2
+
+- R16. Corregir el diagnóstico del `502` reportado al generar imagen: diferenciar rechazo HTTP, respuesta no válida, conexión y tiempo de espera. Mensaje útil al usuario autenticado y registro de servidor limitado a etapa, categoría y código HTTP. Mantener contrato y proteger secretos, URLs firmadas, prompts, adjuntos y sesiones.
+- R17. Proporcionar una comprobación local opcional con `scripts/check-soul.mjs`, solo para el endpoint oficial de **estimación** de SOUL V2. No crea trabajos ni usa prompts de usuario. No incluir secretos en argumentos, código, logs o chat. No cambiar modelos ni páginas; fuera de alcance desplegar, abrir sesiones del usuario o ejecutar una generación real.
+- Aceptación: `npm test` → 0 con cobertura de errores en SOUL V2 y consulta exclusiva al estimador simulado. `node scripts/check-soul.mjs` sin variables → código distinto de 0 y aviso de configuración, sin tráfico. `npm run build` → 0. Sin verificación real de credenciales hasta que el titular ejecute la comprobación.
+- Archivos previstos: `lib/higgsfield.ts`, `app/api/generate/route.ts`, `scripts/check-soul.mjs`, `tests/` y README. Riesgo: estimación aceptada valida acceso al endpoint de estimación, no confirma saldo suficiente ni la generación.
+
+## Ampliación v3 · Resolución de vídeo
+
+Objetivo: elegir 480p, 720p o 1080p en el generador de vídeo sin cambiar de modelo.
+
+- R18. Mostrar selector nativo **Resolución** en modo Vídeo, junto a formato y duración, con 720p inicial. Solo las tres opciones anteriores; conservar la selección al alternar modos y mantener 5/10 s, acceso por teclado, foco visible y controles sin solapes ni desborde de 320 px a escritorio. Imagen no muestra ni envía resolución.
+- R19. Indicar antes de generar un **coste estimado en USD** que se actualice con la duración y la resolución. Cálculo local con tarifa estándar documentada de [Wan 3.0 texto a vídeo](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground) y [fotograma a vídeo](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Fimage-to-video/playground): 0,0375 / 0,0750 / 0,1500 USD por segundo, respectivamente. No consultar la API para mostrarlo ni presentarlo como cobro garantizado.
+- R20. `POST /api/generate` acepta `resolution` opcional solo en vídeo (lista estricta; 400 si es inválida, vacía, repetida o aparece en modo Imagen). Reenviar el valor validado como `resolution` a ambos endpoints Wan 3.0, y tenerlo en cuenta en la idempotencia. El cliente nuevo lo manda siempre en modo Vídeo; si un cliente anterior lo omite, mantener el envío anterior y el 1080p por defecto del proveedor. SOUL V2, sesiones, rutas, respuesta y modelo no cambian.
+
+Aceptación:
+
+1. `npm test` → 0. Proveedor simulado: las tres resoluciones en texto a vídeo, opción explícita con fotograma, validación sin llamar al proveedor, conflicto de idempotencia al cambiar resolución, compatibilidad del cliente anterior e imagen sin cambios.
+2. `npm run build` → 0 en copia aislada sin `.env.local`; `/`, `/api/session` y `/api/generate` presentes. `curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3184/` → `200` de ese build.
+3. `node /tmp/opencode/prisma-resolution-DLHJB7DV/video-resolution.cjs` → 0, con comprobaciones de navegador a 320, 390 y 1440 px: selector por teclado, 720p por defecto, cambio de coste al editar duración/resolución, modo Imagen sin control ni campo y solicitudes solo simuladas. Guardar evidencias en ese directorio temporal.
+
+Archivos previstos: `app/components/GeneratorForm.tsx`, `app/globals.css`, `app/api/generate/route.ts`, `lib/higgsfield.ts`, módulo compartido `lib/video.ts`, `tests/generate.test.ts` y README. Riesgo: la tarifa del proveedor puede variar; rotular siempre como estimación. Fuera: selector de modelos, cambios en imágenes, facturación, arranque con credenciales reales, despliegue, push y gasto de créditos.
+
 ## Histórico · v2
 
 Objetivo: dar todo el primer viewport a la cabecera y el generador con el DotGrid del usuario y reducir las opciones al encargo actualizado.
@@ -62,3 +85,9 @@ Sin manifiesto, código ni suite de pruebas previos.
 Archivos previstos: `index.html`, `styles.css`, `app.js`, `assets/` y notas de dirección. Pruebas y referencia fuera de la entrega.
 
 Riesgos: la imagen incluye las superposiciones de las miniaturas; extraer el material y reconstruir controles sin duplicar iconos. Las fuentes se aproximarán. Las duraciones son ilustrativas: no hay clips adjuntos.
+
+## Operación local · 2026-12-19 · SSH
+
+Objetivo: permitir `git push` desde `main` sin introducir el token de GitHub.
+R1: mantener `origin/main`. R2: aislar la identidad en `.git/config` y el par `~/.ssh/prisma_ed25519{,.pub}` sin reemplazar claves. R3: entregar al titular el alta de la clave pública de escritura para este repositorio. Fuera: código, commits, publicación, configuración global y otros repositorios.
+Aceptación: `git rev-parse --abbrev-ref '@{u}'` → `origin/main`; `git remote get-url --push origin` → SSH de PRISMA; después del alta, `git push --dry-run` → salida 0 sin pedir credenciales. Riesgo: proteger la clave privada sin frase de paso y revocar el acceso si se pierde el equipo.

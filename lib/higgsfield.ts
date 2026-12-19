@@ -5,21 +5,48 @@ export const HF_API_BASE = 'https://api.higgsfield.ai';
 
 const FETCH_TIMEOUT_MS = 20_000;
 
+export type ProviderStage = 'submit' | 'poll' | 'upload';
+export type ProviderFailureKind = 'http' | 'timeout' | 'network' | 'invalid-response';
+
 export class ProviderError extends Error {
   readonly status?: number;
+  readonly stage: ProviderStage;
+  readonly kind: ProviderFailureKind;
 
-  constructor(message: string, status?: number) {
+  constructor(
+    message: string,
+    status?: number,
+    stage: ProviderStage = 'submit',
+    kind: ProviderFailureKind = 'http',
+  ) {
     super(message);
     this.name = 'ProviderError';
     this.status = status;
+    this.stage = stage;
+    this.kind = kind;
   }
 }
+
+/** Ejecuta la llamada y clasifica fallos de red/tiempo sin exponer la causa. */
+async function callProvider(stage: ProviderStage, call: () => Promise<Response>): Promise<Response> {
+  try {
+    return await call();
+  } catch (cause) {
+    if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) {
+      throw new ProviderError('Tiempo de espera agotado.', undefined, stage, 'timeout');
+    }
+    throw new ProviderError('No se pudo conectar con el proveedor.', undefined, stage, 'network');
+  }
+}
+
+import type { VideoResolution } from './video.ts';
 
 export type GenerationInput = {
   mode: 'video' | 'image';
   prompt: string;
   ratio: string;
   duration?: number;
+  resolution?: VideoResolution;
   imageUrl?: string;
 };
 
@@ -85,6 +112,8 @@ export function bodyFor(input: GenerationInput): Record<string, unknown> {
   }
   const body: Record<string, unknown> = { prompt: input.prompt, aspect_ratio: input.ratio };
   if (input.duration !== undefined) body.duration = input.duration;
+  // Solo vídeo; si el cliente antiguo no lo envía, se conserva el payload anterior.
+  if (input.resolution !== undefined) body.resolution = input.resolution;
   if (input.imageUrl) body.image_url = input.imageUrl;
   return body;
 }
@@ -97,7 +126,7 @@ export async function submitGeneration(
   idempotencyKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SubmitResult> {
-  const response = await fetchImpl(endpointFor(input), {
+  const response = await callProvider('submit', () => fetchImpl(endpointFor(input), {
     method: 'POST',
     headers: {
       Authorization: authHeader(config),
@@ -108,23 +137,23 @@ export async function submitGeneration(
     redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new ProviderError('El proveedor rechazó la generación.', response.status);
+  }));
+  if (!response.ok) throw new ProviderError('El proveedor rechazó la generación.', response.status, 'submit');
   let data: { request_id?: unknown; status_url?: unknown; status?: unknown };
   try {
     data = (await response.json()) as typeof data;
   } catch {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'submit', 'invalid-response');
   }
   if (typeof data.request_id !== 'string' || !UUID_RE.test(data.request_id)) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'submit', 'invalid-response');
   }
   if (typeof data.status_url !== 'string' || !isAllowedStatusUrl(data.status_url)) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'submit', 'invalid-response');
   }
   const statusPath = new URL(data.status_url).pathname;
   if (statusPath.split('/')[2]?.toLowerCase() !== data.request_id.toLowerCase()) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'submit', 'invalid-response');
   }
   return { status: data.status === 'in_progress' ? 'in_progress' : 'queued', requestId: data.request_id };
 }
@@ -136,36 +165,38 @@ export async function createUploadUrl(
   contentType: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<UploadTarget> {
-  const response = await fetchImpl(`${HF_API_BASE}/files/generate-upload-url`, {
+  const response = await callProvider('upload', () => fetchImpl(`${HF_API_BASE}/files/generate-upload-url`, {
     method: 'POST',
     headers: { Authorization: authHeader(config), 'Content-Type': 'application/json' },
     body: JSON.stringify({ content_type: contentType }),
     redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new ProviderError('El proveedor no aceptó la subida.', response.status);
+  }));
+  if (!response.ok) throw new ProviderError('El proveedor no aceptó la subida.', response.status, 'upload');
   let data: { upload_url?: unknown; public_url?: unknown; upload_headers?: unknown };
   try {
     data = (await response.json()) as typeof data;
   } catch {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
   }
   if (typeof data.upload_url !== 'string' || !isPublicHttpsUrl(data.upload_url)) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
   }
   if (typeof data.public_url !== 'string' || !isPublicHttpsUrl(data.public_url)) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
   }
   if (typeof data.upload_headers !== 'object' || data.upload_headers === null) {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
   }
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(data.upload_headers as Record<string, unknown>)) {
-    if (typeof value !== 'string') throw new ProviderError('Respuesta del proveedor no válida.');
+    if (typeof value !== 'string') {
+      throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
+    }
     const lower = name.toLowerCase();
     if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') {
-      throw new ProviderError('Respuesta del proveedor no válida.');
+      throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'upload', 'invalid-response');
     }
     headers[name] = value;
   }
@@ -179,14 +210,14 @@ export async function uploadImage(
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
   const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const response = await fetchImpl(target.uploadUrl, {
+  const response = await callProvider('upload', () => fetchImpl(target.uploadUrl, {
     method: 'PUT',
     headers: target.headers,
     body,
     redirect: 'error',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new ProviderError('No se pudo subir la imagen.', response.status);
+  }));
+  if (!response.ok) throw new ProviderError('No se pudo subir la imagen.', response.status, 'upload');
 }
 
 export type ProviderStatus =
@@ -199,13 +230,13 @@ export async function getGenerationStatus(
   requestId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProviderStatus> {
-  const response = await fetchImpl(statusUrlFor(requestId), {
+  const response = await callProvider('poll', () => fetchImpl(statusUrlFor(requestId), {
     headers: { Authorization: authHeader(config) },
     redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new ProviderError('No se pudo consultar el estado.', response.status);
+  }));
+  if (!response.ok) throw new ProviderError('No se pudo consultar el estado.', response.status, 'poll');
   let data: {
     status?: unknown;
     video?: { url?: unknown };
@@ -214,7 +245,7 @@ export async function getGenerationStatus(
   try {
     data = (await response.json()) as typeof data;
   } catch {
-    throw new ProviderError('Respuesta del proveedor no válida.');
+    throw new ProviderError('Respuesta del proveedor no válida.', undefined, 'poll', 'invalid-response');
   }
   if (data.status === 'queued' || data.status === 'in_progress') return { status: data.status };
   if (data.status === 'completed') {

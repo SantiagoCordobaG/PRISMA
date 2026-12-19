@@ -4,7 +4,7 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 | Modo | Modelo asignado en el servidor | Entradas |
 | --- | --- | --- |
-| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos y, opcionalmente, una imagen inicial JPEG, PNG o WebP de hasta 3 MiB |
+| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y, opcionalmente, una imagen inicial JPEG, PNG o WebP de hasta 3 MiB |
 | Imagen | SOUL V2 | Texto |
 
 ## Desarrollo local
@@ -23,11 +23,25 @@ Usar Node.js 22 y npm. En una copia nueva, instalar desde el archivo de bloqueo 
 
 Con credenciales reales, pulsar **Generar** envía el texto y, si corresponde, el fotograma al proveedor. Puede consumir saldo. El navegador consulta el estado a través de PRISMA. Los resultados son enlaces temporales del proveedor, no una biblioteca permanente: guardar los archivos que se quieran conservar. Cerrar la pestaña no cancela una solicitud ya aceptada.
 
+En vídeo se selecciona 720p inicialmente. La interfaz muestra una estimación en USD basada en la [tarifa estándar de Wan 3.0](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground), sin consultar al proveedor. El coste final lo determina Higgsfield. En modo Imagen no se elige resolución.
+
 ## Verificación
 
 - `npm test`: pruebas de servidor con respuestas simuladas, sin consumir créditos.
 - `npm run build`: compilar el proyecto.
 - `npm run start -- --hostname 127.0.0.1 --port 3000`: servir la compilación local en modo producción.
+
+### Diagnóstico de SOUL V2 sin generar
+
+Con las dos variables `HF_API_KEY_ID` y `HF_API_KEY_SECRET` guardadas en el `.env.local` privado, ejecutar:
+
+```bash
+node --env-file=.env.local scripts/check-soul.mjs
+```
+
+El comando solo pide una estimación a Higgsfield. No genera una imagen ni necesita `PRISMA_PASSWORD`. Un `401` indica que Higgsfield no aceptó las credenciales; con un `403`, comprobar acceso y saldo de la cuenta. Un importe devuelto confirma que el estimador respondió, no que el saldo o la generación estén verificados.
+
+Si el fallo se produce en el despliegue, buscar `provider_failure` en los logs de la función y revisar la etapa, clase y código. No compartir cabeceras ni secretos. Ante un fallo de red al enviar una generación, comprobar si Higgsfield la aceptó antes de enviar otra.
 
 ## Preparación para Vercel
 

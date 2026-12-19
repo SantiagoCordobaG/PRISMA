@@ -710,3 +710,13 @@ body { margin: 0; }
   .gallery { grid-template-columns: 1fr; }
   .mode-toggle { width: 100%; max-width: 320px; }
 }
+
+/* v4 · resolución de vídeo */
+.select-label { padding-left: 12px; font-size: 13px; color: #cfd1d0; white-space: nowrap; }
+.select-resolution { height: 44px; }
+#resolutionField select { padding-left: 8px; }
+.cost { font-size: 13px; color: #cfd1d0; white-space: nowrap; }
+@media (max-width: 560px) {
+  .select-resolution { height: 44px; }
+  .cost { width: 100%; order: -1; }
+}

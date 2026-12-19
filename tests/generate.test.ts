@@ -156,7 +156,7 @@ test('fotograma: subida presignada sin credenciales y luego image-to-video', asy
     return submitOk();
   });
   const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' });
-  const response = await POST(post(form(VIDEO, image)));
+  const response = await POST(post(form({ ...VIDEO, resolution: '480p' }, image)));
   assert.equal(response.status, 200);
   assert.equal(calls.length, 3);
   assert.equal(calls[1].url, 'https://storage.example.com/put/1');
@@ -164,7 +164,9 @@ test('fotograma: subida presignada sin credenciales y luego image-to-video', asy
   const putHeaders = calls[1].init.headers as Record<string, string>;
   assert.deepEqual(putHeaders, { 'Content-Type': 'image/png', 'x-amz-tagging': 'retention=temporary' });
   assert.equal(calls[2].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
-  assert.equal(JSON.parse(String(calls[2].init.body)).image_url, 'https://cdn.example.com/input.png');
+  const i2vBody = JSON.parse(String(calls[2].init.body));
+  assert.equal(i2vBody.image_url, 'https://cdn.example.com/input.png');
+  assert.equal(i2vBody.resolution, '480p');
 });
 
 test('rechaza upload_headers con credenciales', async () => {
@@ -313,4 +315,50 @@ test('los errores no filtran contraseña ni claves', async () => {
 test('GET /api/generate sin sesión o sin ticket responde 401/400', async () => {
   assert.equal((await GET(new Request('https://prisma.test/api/generate'))).status, 401);
   assert.equal((await GET(new Request('https://prisma.test/api/generate', { headers: { cookie: cookieFor() } }))).status, 400);
+});
+
+test('resolución de vídeo: las tres opciones válidas llegan al proveedor', async () => {
+  for (const resolution of ['480p', '720p', '1080p']) {
+    calls = [];
+    mockFetch(submitOk);
+    const response = await POST(post(form({ ...VIDEO, resolution })));
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/text-to-video');
+    assert.equal(JSON.parse(String(calls[0].init.body)).resolution, resolution);
+  }
+});
+
+test('resolución ausente conserva el payload anterior', async () => {
+  mockFetch(submitOk);
+  const response = await POST(post(form(VIDEO)));
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), { prompt: VIDEO.prompt, aspect_ratio: '16:9', duration: 10 });
+});
+
+test('resolución inválida, vacía, repetida o en imagen: 400 sin llamar al proveedor', async () => {
+  mockFetch(submitOk);
+  const cases: FormData[] = [
+    form({ ...VIDEO, resolution: '4k' }),
+    form({ ...VIDEO, resolution: '' }),
+    (() => { const d = form({ ...VIDEO, resolution: '720p' }); d.append('resolution', '720p'); return d; })(),
+    form({ mode: 'image', prompt: 'Un jarrón', ratio: '4:3', resolution: '720p' }),
+    (() => { const d = form(VIDEO); d.set('resolution', new File([new Uint8Array([1, 2, 3])], 'r.png', { type: 'image/png' })); return d; })(),
+  ];
+  for (const data of cases) {
+    const response = await POST(post(data));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('misma cookie y UUID con otra resolución responde 422 sin reenviar', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const idem = nextIdem();
+  const first = await POST(post(form({ ...VIDEO, resolution: '720p' }), { cookie, idem }));
+  assert.equal(first.status, 200);
+  const second = await POST(post(form({ ...VIDEO, resolution: '1080p' }), { cookie, idem }));
+  assert.equal(second.status, 422);
+  assert.equal(calls.length, 1);
 });

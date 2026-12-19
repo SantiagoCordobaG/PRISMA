@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { DEFAULT_VIDEO_RESOLUTION, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoResolution } from "../../lib/video";
 
 type Props = {
   authenticated: boolean;
@@ -18,6 +19,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
   const [prompt, setPrompt] = useState("");
   const [ratio, setRatio] = useState("16:9");
   const [duration, setDuration] = useState("5");
+  const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
   const [file, setFile] = useState<File | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -162,7 +164,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
     body.append("mode", mode);
     body.append("prompt", text.slice(0, 600));
     body.append("ratio", ratio);
-    if (isVideo) body.append("duration", duration);
+    if (isVideo) { body.append("duration", duration); body.append("resolution", resolution); }
     if (isVideo && file) body.append("image", file);
 
     const controller = new AbortController();
@@ -282,9 +284,24 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
                 <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
               </label>
             )}
+
+            {isVideo && (
+              <label className="select select-resolution" id="resolutionField">
+                <span className="select-label">Resolución</span>
+                <select id="resolution" value={resolution} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
+                  {VIDEO_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+                <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+              </label>
+            )}
           </div>
 
           <div className="tb-right">
+            {isVideo && (
+              <span className="cost" aria-live="polite">
+                Coste estimado: {formatUsd(estimateVideoCostUsd(resolution, Number(duration)))}
+              </span>
+            )}
             {ticket && !busy && (
               <button type="button" className="btn-ghost" onClick={consultAgain}>Consultar estado</button>
             )}

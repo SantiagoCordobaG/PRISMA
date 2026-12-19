@@ -19,6 +19,7 @@ import {
   ratioError,
 } from '../../../lib/validation.ts';
 import { sha256 } from '../../../lib/crypto.ts';
+import { isVideoResolution, type VideoResolution } from '../../../lib/video.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -41,13 +42,41 @@ function pruneCache(now: number): void {
 }
 
 function providerFailure(cause: unknown): Response {
-  if (cause instanceof ProviderError && cause.status === 401) {
-    return error('El servicio de generación no está disponible.', 502);
+  const isProvider = cause instanceof ProviderError;
+  const stage = isProvider ? cause.stage : 'submit';
+  const kind = isProvider
+    ? cause.kind
+    : cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')
+      ? 'timeout'
+      : 'network';
+  const code = isProvider ? cause.status ?? null : null;
+  // Registro saneado: solo etapa, clase y código. Nunca mensajes, cuerpos,
+  // credenciales, prompts, URLs firmadas ni tickets.
+  console.warn(JSON.stringify({ event: 'provider_failure', stage, class: kind, code }));
+
+  if (kind === 'timeout') return error('El proveedor no respondió a tiempo. Inténtalo de nuevo.', 504);
+  if (kind === 'network') return error('No se pudo conectar con el proveedor. Inténtalo de nuevo.', 502);
+  if (kind === 'invalid-response') return error('El proveedor devolvió una respuesta no válida.', 502);
+
+  switch (code) {
+    case 401:
+      return error('Higgsfield rechazó las credenciales de la API. Revisa HF_API_KEY_ID y HF_API_KEY_SECRET.', 502);
+    case 403:
+      return error('Higgsfield rechazó la operación por saldo insuficiente o permisos de la cuenta.', 502);
+    case 400:
+    case 422:
+      return error('Higgsfield rechazó los parámetros de la generación.', 502);
+    case 404:
+      return error('El modelo solicitado no está disponible para esta cuenta.', 502);
+    case 423:
+      return error('El modelo está temporalmente bloqueado en Higgsfield. Inténtalo más tarde.', 502);
+    case 429:
+      return error('Higgsfield está saturado. Inténtalo de nuevo en unos minutos.', 503);
+    case 503:
+      return error('El modelo no está disponible temporalmente en Higgsfield.', 503);
+    default:
+      return error('El proveedor de generación falló. Inténtalo de nuevo.', 502);
   }
-  if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) {
-    return error('El proveedor no respondió a tiempo.', 504);
-  }
-  return error('El servicio de generación no está disponible.', 502);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -89,6 +118,17 @@ export async function POST(request: Request): Promise<Response> {
     duration = Number(durationValue);
   }
 
+  const resolutions = form.getAll('resolution');
+  let resolution: VideoResolution | undefined;
+  if (mode === 'image') {
+    if (resolutions.length > 0) return error('La resolución solo se admite en vídeo.', 400);
+  } else if (resolutions.length > 0) {
+    if (resolutions.length > 1) return error('La resolución no puede repetirse.', 400);
+    const value = resolutions[0];
+    if (!isVideoResolution(value)) return error('La resolución no es válida.', 400);
+    resolution = value;
+  }
+
   const image = form.get('image');
   if (image !== null && mode !== 'video') return error('La imagen solo se admite en vídeo.', 400);
 
@@ -110,6 +150,7 @@ export async function POST(request: Request): Promise<Response> {
       prompt: (prompt as string).trim(),
       ratio,
       duration: duration ?? null,
+      resolution: resolution ?? null,
       image: imageBytes ? sha256(Buffer.from(imageBytes).toString('base64')) : null,
     }),
   );
@@ -151,6 +192,7 @@ export async function POST(request: Request): Promise<Response> {
       prompt: (prompt as string).trim(),
       ratio: ratio as string,
       duration,
+      resolution,
       imageUrl,
     };
     const result = await submitGeneration(
