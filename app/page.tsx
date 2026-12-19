@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import DotGrid from "./components/DotGrid";
 import GeneratorForm from "./components/GeneratorForm";
 import Gallery from "./components/Gallery";
+import History from "./components/History";
 import LoginDialog from "./components/LoginDialog";
 
 export default function Page() {
@@ -56,7 +57,10 @@ export default function Page() {
         <div className="topbar-right">
           {logoutError && <span className="session-msg" role="alert">{logoutError}</span>}
           {authenticated ? (
-            <button className="login" type="button" onClick={logout}>Salir</button>
+            <>
+              <a className="history-link" href="#historial">Historial</a>
+              <button className="login" type="button" onClick={logout}>Salir</button>
+            </>
           ) : (
             <button className="login" type="button" onClick={() => { setLogoutError(""); setLoginOpen(true); }}>Iniciar sesión</button>
           )}
@@ -90,6 +94,8 @@ export default function Page() {
           </button>
           <hr className="hero-rule" />
         </section>
+
+        {authenticated && <History authenticated={authenticated} onExpired={() => setAuthenticated(false)} />}
 
         <Gallery />
       </main>

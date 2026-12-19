@@ -25,6 +25,8 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>(null);
   const [ticket, setTicket] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const pollTimer = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const startedAt = useRef(0);
@@ -34,6 +36,17 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
   const mounted = useRef(true);
 
   const isVideo = mode === "video";
+
+  // Pide al Historial que se actualice sin reenviar ninguna generación.
+  const refreshHistory = () => {
+    if (authenticated) window.dispatchEvent(new Event("prisma:history-refresh"));
+  };
+
+  // Tras un 5xx o un fallo de red no sabemos si el servidor llegó a aceptar el envío.
+  const markUncertain = (status?: number) => {
+    setUncertain(true);
+    if (status === 502 || status === 503 || status === 504) refreshHistory();
+  };
 
   const stopPolling = () => {
     if (pollTimer.current !== null) {
@@ -64,6 +77,8 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       setBusy(false);
       setResult(null);
       setTicket(null);
+      setAccepted(false);
+      setUncertain(false);
       setMessage("");
     }
     if (!wasAuth.current && authenticated) {
@@ -108,6 +123,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (res.status === 401) {
         stopPolling();
         setBusy(false);
+        setUncertain(false);
         onExpired();
         setMessage("La sesión ha caducado. Inicia sesión y consulta el estado de nuevo.");
         return;
@@ -116,13 +132,17 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (!res.ok) {
         setBusy(false);
         setMessage(data.error || "No se pudo consultar el estado. El ticket se conserva.");
+        if (res.status >= 500) markUncertain(res.status);
         return;
       }
       if (data.status === "completed" && data.url) {
         setResult({ kind: isVideo ? "video" : "image", url: String(data.url) });
         setTicket(null);
+        setAccepted(false);
+        setUncertain(false);
         setBusy(false);
-        setMessage("Listo.");
+        setMessage("Resultado temporal. Comprueba la copia guardada en el Historial.");
+        window.dispatchEvent(new Event("prisma:history-refresh"));
         return;
       }
       if (data.status === "queued" || data.status === "in_progress") {
@@ -138,6 +158,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (!mounted.current || (err instanceof DOMException && err.name === "AbortError")) return;
       setBusy(false);
       setMessage("No se pudo consultar el estado por un problema de red. El ticket se conserva: puedes consultarlo de nuevo.");
+      setUncertain(true);
     }
   };
 
@@ -146,6 +167,8 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
     if (busy) return; // evita dobles envíos
     setMessage("");
     setResult(null);
+    setAccepted(false);
+    setUncertain(false);
     const text = prompt.trim();
     if (!text) { setMessage("Escribe una idea para continuar."); return; }
     if (!authenticated) {
@@ -180,6 +203,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (!mounted.current) return;
       if (res.status === 401) {
         setBusy(false);
+        setUncertain(false);
         onExpired();
         onRequireLogin();
         setMessage("Inicia sesión para generar. Tu idea se conserva.");
@@ -189,10 +213,14 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (!res.ok) {
         setBusy(false);
         setMessage(data.error || "No se pudo iniciar la generación.");
+        if (res.status >= 500) markUncertain(res.status);
         return;
       }
       if (data.ticket) {
         setTicket(String(data.ticket));
+        setAccepted(true);
+        setUncertain(false);
+        window.dispatchEvent(new Event("prisma:history-refresh"));
         setMessage("En cola…");
         poll(String(data.ticket));
       } else if (data.url) {
@@ -207,6 +235,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
       if (!mounted.current || (err instanceof DOMException && err.name === "AbortError")) return;
       setBusy(false);
       setMessage("No se pudo confirmar el envío por un problema de red. No se reintenta automáticamente.");
+      setUncertain(true);
     }
   };
 
@@ -313,6 +342,30 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
         </div>
 
         <p className="form-msg" role="status" aria-live="polite">{message}</p>
+        {accepted && !result && (
+          <p className="form-note" role="note">
+            Solicitud aceptada. Puedes cerrar esta página y consultar el Historial más tarde; el archivo solo estará guardado cuando figure como «Guardado».
+          </p>
+        )}
+        {uncertain && (
+          <div className="uncertain" role="alert">
+            <p>No hay confirmación de que la solicitud se haya registrado. No vuelvas a pulsar Generar: podrías duplicar el trabajo. Consúltalo en el Historial.</p>
+            {authenticated ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  refreshHistory();
+                  document.getElementById("historial")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+              >
+                Consultar Historial
+              </button>
+            ) : (
+              <p>Inicia sesión para consultar el Historial.</p>
+            )}
+          </div>
+        )}
 
         {result && (
           <div className="result">
@@ -321,7 +374,8 @@ export default function GeneratorForm({ authenticated, onRequireLogin, onExpired
             ) : (
               <img src={result.url} alt="Imagen generada" style={{ maxHeight: 320 }} />
             )}
-            {safeUrl && <a href={safeUrl} target="_blank" rel="noopener noreferrer">Abrir resultado ↗</a>}
+            {safeUrl && <a href={safeUrl} target="_blank" rel="noopener noreferrer">Abrir resultado temporal ↗</a>}
+            <p className="form-note">Este enlace es temporal; la copia guardada se consulta en el Historial.</p>
           </div>
         )}
       </form>

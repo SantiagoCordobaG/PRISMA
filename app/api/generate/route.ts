@@ -20,13 +20,39 @@ import {
 } from '../../../lib/validation.ts';
 import { sha256 } from '../../../lib/crypto.ts';
 import { isVideoResolution, type VideoResolution } from '../../../lib/video.ts';
+import {
+  findGeneration,
+  getGeneration,
+  reserveGeneration,
+  signResult,
+  updateGeneration,
+  type HistoryMode,
+} from '../../../lib/history.ts';
+import { getSupabaseConfig } from '../../../lib/supabase.ts';
+
+/** El envío pudo llegar al proveedor: no se reenvía y se registra como incierto. */
+class UncertainSubmissionError extends Error {
+  readonly timeout: boolean;
+  constructor(timeout: boolean) {
+    super('Envío incierto.');
+    this.name = 'UncertainSubmissionError';
+    this.timeout = timeout;
+  }
+}
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// Presupuesto local (no promete límites de la nube): reserva 15 s + subida de
+// fotograma 20+20 s + envío 20 s + guardado con reintentos 3x15 s + lectura 15 s.
+export const maxDuration = 160;
 
 type CachedSubmission = { fingerprint: string; status: 'queued' | 'in_progress'; ticket: string; expiresAt: number };
 const submissions = new Map<string, CachedSubmission>();
-const inflight = new Map<string, { fingerprint: string; promise: Promise<{ status: 'queued' | 'in_progress'; ticket: string }> }>();
+type WorkResult =
+  | { kind: 'response'; response: Response }
+  | { kind: 'ok'; status: 'queued' | 'in_progress'; ticket: string };
+
+const inflight = new Map<string, { fingerprint: string; promise: Promise<WorkResult> }>();
 const MAX_CACHED = 500;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
@@ -42,6 +68,27 @@ function pruneCache(now: number): void {
 }
 
 function providerFailure(cause: unknown): Response {
+  if (cause instanceof AcceptanceSaveError) {
+    console.warn(JSON.stringify({ event: 'acceptance_save_failed', stage: 'submit' }));
+    return error(
+      'El proveedor pudo aceptar la generación, pero no se pudo registrar con certeza. Antes de volver a enviarla, comprueba el Historial y tu cuenta de Higgsfield.',
+      503,
+    );
+  }
+  if (cause instanceof UncertainSubmissionError) {
+    // Registro saneado: sin claves, prompts ni identificadores.
+    console.warn(JSON.stringify({
+      event: 'provider_uncertain',
+      stage: 'submit',
+      class: cause.timeout ? 'timeout' : 'network',
+    }));
+    return error(
+      cause.timeout
+        ? 'El proveedor no respondió a tiempo y no se pudo confirmar si aceptó la generación. No se reenviará automáticamente; consúltala en el historial antes de reintentar.'
+        : 'No se pudo conectar con el proveedor para confirmar la generación. No se reenviará automáticamente; consúltala en el historial antes de reintentar.',
+      cause.timeout ? 504 : 502,
+    );
+  }
   const isProvider = cause instanceof ProviderError;
   const stage = isProvider ? cause.stage : 'submit';
   const kind = isProvider
@@ -56,7 +103,9 @@ function providerFailure(cause: unknown): Response {
 
   if (kind === 'timeout') return error('El proveedor no respondió a tiempo. Inténtalo de nuevo.', 504);
   if (kind === 'network') return error('No se pudo conectar con el proveedor. Inténtalo de nuevo.', 502);
-  if (kind === 'invalid-response') return error('El proveedor devolvió una respuesta no válida.', 502);
+  if (kind === 'invalid-response') {
+    return error('El proveedor devolvió una respuesta no válida. No se reenviará automáticamente; consulta el historial antes de reintentar.', 502);
+  }
 
   switch (code) {
     case 401:
@@ -75,22 +124,75 @@ function providerFailure(cause: unknown): Response {
     case 503:
       return error('El modelo no está disponible temporalmente en Higgsfield.', 503);
     default:
-      return error('El proveedor de generación falló. Inténtalo de nuevo.', 502);
+      return error('El proveedor de generación falló de forma ambigua. No se reenviará automáticamente; consulta el historial antes de reintentar.', 502);
   }
+}
+
+/** El proveedor aceptó pero no se pudo confirmar el registro del identificador. */
+class AcceptanceSaveError extends Error {
+  constructor() {
+    super('Aceptación sin confirmar.');
+    this.name = 'AcceptanceSaveError';
+  }
+}
+
+/**
+ * Guarda la aceptación con reintentos sobre la MISMA fila (mismo id), sin
+ * repetir el POST al proveedor. Si la escritura fue aplicada pero la respuesta
+ * se perdió, la lectura posterior recupera el rid ya guardado.
+ */
+async function persistAcceptance(
+  supabase: NonNullable<ReturnType<typeof getSupabaseConfig>>,
+  id: string,
+  requestId: string,
+  status: 'queued' | 'in_progress',
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      // CAS exclusivo sobre `submitting`: nunca se reescribe un estado ya
+      // resuelto por el worker (completed/failed) ni se vuelve a `queued`.
+      const row = await updateGeneration(
+        supabase,
+        id,
+        { provider_request_id: requestId, status },
+        { status: 'submitting' },
+      );
+      if (row?.provider_request_id?.toLowerCase() === requestId) return true;
+    } catch {
+      // Se reintenta; nunca se crea otra reserva ni se reenvía la generación.
+    }
+  }
+  try {
+    // Recuperación por lectura: acepta el rid ya guardado aunque el worker
+    // haya marcado completed/failed; no modifica el estado.
+    const row = await getGeneration(supabase, id);
+    return row?.provider_request_id?.toLowerCase() === requestId;
+  } catch {
+    return false;
+  }
+}
+
+function isAmbiguous(cause: ProviderError): boolean {
+  if (cause.kind === 'invalid-response' || cause.kind === 'network' || cause.kind === 'timeout') return true;
+  return cause.status === undefined || cause.status >= 500 || cause.status === 429;
 }
 
 export async function POST(request: Request): Promise<Response> {
   if (!isAllowedOrigin(request)) return error('Origen no permitido.', 403);
+  // Sin secreto de worker no se considera desplegado el servicio: no se gasta.
+  if (!process.env.CRON_SECRET) return error('El servicio no está configurado.', 503);
   const config = getServerConfig();
   if (!config.ok) return error('El servicio no está configurado.', 503);
 
   const session = readSession(request, config.config.password);
   if (!session) return error('No autorizado.', 401);
 
-  const idempotencyKey = request.headers.get('idempotency-key');
-  if (!idempotencyKey || !isUuid(idempotencyKey)) {
+  const rawIdempotencyKey = request.headers.get('idempotency-key');
+  if (!rawIdempotencyKey || !isUuid(rawIdempotencyKey)) {
     return error('La cabecera Idempotency-Key debe ser un UUID.', 400);
   }
+  // UUID normalizado: misma clave aunque el cliente cambie mayúsculas.
+  const idempotencyKey = rawIdempotencyKey.toLowerCase();
 
   let form: FormData;
   try {
@@ -174,41 +276,135 @@ export async function POST(request: Request): Promise<Response> {
     }
     try {
       const result = await pending.promise;
-      return json({ status: result.status, ticket: result.ticket });
+      return result.kind === 'ok' ? json({ status: result.status, ticket: result.ticket }) : result.response.clone();
     } catch (cause) {
       return providerFailure(cause);
     }
   }
 
-  const work = (async (): Promise<{ status: 'queued' | 'in_progress'; ticket: string }> => {
-    let imageUrl: string | undefined;
-    if (imageBytes) {
-      const target = await createUploadUrl(config.config, imageType);
-      await uploadImage(target, imageBytes);
-      imageUrl = target.publicUrl;
+  const work = (async (): Promise<WorkResult> => {
+    // Reserva duradera antes de cualquier gasto. Sin Supabase no se genera.
+    const supabase = getSupabaseConfig();
+    if (!supabase) return { kind: 'response', response: error('El servicio no está configurado.', 503) };
+    let reservation: Awaited<ReturnType<typeof reserveGeneration>>;
+    try {
+      reservation = await reserveGeneration(supabase, {
+        sessionId: session.sid,
+        idempotencyKey,
+        fingerprint,
+        mode: mode as HistoryMode,
+        prompt: (prompt as string).trim(),
+      });
+    } catch {
+      return { kind: 'response', response: error('No se pudo reservar la generación.', 503) };
     }
-    const input: GenerationInput = {
-      mode,
-      prompt: (prompt as string).trim(),
-      ratio: ratio as string,
-      duration,
-      resolution,
-      imageUrl,
-    };
-    const result = await submitGeneration(
-      config.config,
-      input,
-      remoteIdempotencyKey(session.sid, idempotencyKey),
-    );
-    const ticket = createTicket(config.config.password, session.sid, result.requestId, mode);
-    return { status: result.status, ticket };
+    if (reservation.conflict) {
+      let existing;
+      try {
+        existing = await findGeneration(supabase, session.sid, idempotencyKey);
+      } catch {
+        return { kind: 'response', response: error('No se pudo comprobar la generación previa.', 503) };
+      }
+      if (!existing) {
+        return { kind: 'response', response: error('No se pudo comprobar la generación previa.', 503) };
+      }
+      if (existing.fingerprint !== fingerprint) {
+        return { kind: 'response', response: error('La Idempotency-Key ya se usó con otros parámetros.', 422) };
+      }
+      if (existing.provider_request_id && (existing.status === 'queued' || existing.status === 'in_progress')) {
+        return {
+          kind: 'response',
+          response: json({
+            status: existing.status,
+            ticket: createTicket(config.config.password, session.sid, existing.provider_request_id, mode),
+          }),
+        };
+      }
+      if (existing.status === 'completed' && existing.storage_path) {
+        try {
+          return {
+            kind: 'response',
+            response: json({ status: 'completed', url: await signResult(supabase, existing.storage_path) }),
+          };
+        } catch {
+          return { kind: 'response', response: error('El resultado no está disponible.', 503) };
+        }
+      }
+      if (existing.status === 'failed') {
+        return {
+          kind: 'response',
+          response: error('La generación anterior falló. Usa una nueva Idempotency-Key.', 409),
+        };
+      }
+      // submitting/unknown: pudo enviarse; nunca se reenvía automáticamente.
+      return {
+        kind: 'response',
+        response: error('La generación anterior sigue en curso o su estado es incierto.', 409),
+      };
+    }
+    if (!reservation.row) return { kind: 'response', response: error('No se pudo reservar la generación.', 503) };
+    const reservedId = reservation.row.id;
+
+    try {
+      let imageUrl: string | undefined;
+      if (imageBytes) {
+        const target = await createUploadUrl(config.config, imageType);
+        await uploadImage(target, imageBytes);
+        imageUrl = target.publicUrl;
+      }
+      const input: GenerationInput = {
+        mode,
+        prompt: (prompt as string).trim(),
+        ratio: ratio as string,
+        duration,
+        resolution,
+        imageUrl,
+      };
+      const result = await submitGeneration(
+        config.config,
+        input,
+        remoteIdempotencyKey(session.sid, idempotencyKey),
+      );
+      // El identificador remoto queda registrado antes de responder con éxito.
+      // UUID remoto normalizado antes de guardarlo o compararlo con Postgres.
+      const requestId = result.requestId.toLowerCase();
+      if (!(await persistAcceptance(supabase, reservedId, requestId, result.status))) {
+        throw new AcceptanceSaveError();
+      }
+      const ticket = createTicket(config.config.password, session.sid, requestId, mode);
+      return { kind: 'ok', status: result.status, ticket };
+    } catch (cause) {
+      if (cause instanceof AcceptanceSaveError) {
+        // Pudo guardarse: no se desenlaza ni se marca unknown/failed a ciegas.
+        throw cause;
+      }
+      if (cause instanceof ProviderError && (cause.kind === 'network' || cause.kind === 'timeout')) {
+        await updateGeneration(supabase, reservedId, { status: 'unknown' }).catch(() => {});
+        throw new UncertainSubmissionError(cause.kind === 'timeout');
+      }
+      if (cause instanceof ProviderError) {
+        if (isAmbiguous(cause)) {
+          // 5xx/429/respuesta inválida: pudo aceptarse; no es un rechazo inequívoco.
+          await updateGeneration(supabase, reservedId, { status: 'unknown' }).catch(() => {});
+        } else {
+          await updateGeneration(supabase, reservedId, {
+            status: 'failed',
+            error_code: `provider_${cause.status ?? cause.kind}`,
+          }).catch(() => {});
+        }
+      } else {
+        await updateGeneration(supabase, reservedId, { status: 'unknown' }).catch(() => {});
+      }
+      throw cause;
+    }
   })();
   inflight.set(cacheKey, { fingerprint, promise: work });
 
   try {
     const result = await work;
+    if (result.kind === 'response') return result.response.clone();
     pruneCache(Date.now());
-    submissions.set(cacheKey, { ...result, fingerprint, expiresAt: Date.now() + CACHE_TTL_MS });
+    submissions.set(cacheKey, { status: result.status, ticket: result.ticket, fingerprint, expiresAt: Date.now() + CACHE_TTL_MS });
     return json({ status: result.status, ticket: result.ticket });
   } catch (cause) {
     return providerFailure(cause);

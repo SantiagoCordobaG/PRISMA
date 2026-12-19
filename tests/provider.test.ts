@@ -4,11 +4,15 @@ import { POST, GET } from '../app/api/generate/route.ts';
 import { SESSION_COOKIE, createSession } from '../lib/session.ts';
 import { createTicket } from '../lib/ticket.ts';
 import { run as runCheckSoul, ESTIMATE_URL } from '../scripts/check-soul.mjs';
+import { fakeFetch, resetSupabaseFake } from './helpers/supabase-fake.ts';
 
 const ENV = {
   PRISMA_PASSWORD: 'prisma-test-password',
   HF_API_KEY_ID: 'test-key-id',
   HF_API_KEY_SECRET: 'test-key-secret',
+  CRON_SECRET: 'cron-secreto-de-prueba',
+  SUPABASE_URL: 'https://supabase.test',
+  SUPABASE_SECRET_KEY: 'sb_secret_test',
 };
 const saved: Record<string, string | undefined> = {};
 const originalFetch = globalThis.fetch;
@@ -17,6 +21,7 @@ let calls: Array<{ url: string; init: RequestInit }> = [];
 let warnings: string[] = [];
 
 beforeEach(() => {
+  resetSupabaseFake();
   for (const [name, value] of Object.entries(ENV)) {
     saved[name] = process.env[name];
     process.env[name] = value;
@@ -38,6 +43,8 @@ afterEach(() => {
 function mockFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>): void {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : String((input as Request).url);
+    const fake = fakeFetch(url, init ?? {});
+    if (fake) return fake;
     calls.push({ url, init: init ?? {} });
     return handler(url, init ?? {});
   }) as typeof fetch;
