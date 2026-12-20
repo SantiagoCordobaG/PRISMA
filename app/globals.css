@@ -869,6 +869,11 @@ body { margin: 0; }
   .history { padding-left: 16px; padding-right: 16px; }
   .history-date { margin-left: 0; }
 }
+@media (max-width: 380px) {
+  .topbar-right { gap: 6px; }
+  .topbar-right .history-link { font-size: 13px; }
+  .topbar-right .login { padding: 0 10px; font-size: 13px; }
+}
 @media (max-width: 360px) { .topbar:has(.history-link) .brand-name { font-size: 18px; } }
 
 /* v4 · envío incierto: nunca invita a reenviar */

@@ -41,10 +41,14 @@ export default function ChatPage() {
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
   const [file, setFile] = useState<File | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [message, setMessage] = useState("");
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const pinToBottom = useRef(true);
+  const wasAtEnd = useRef(true);
+  const prevTurns = useRef(0);
   const isVideo = mode === "video";
 
   // Drawer: foco dentro mientras está abierto, Escape cierra y devuelve el foco.
@@ -81,9 +85,58 @@ export default function ChatPage() {
     return () => document.removeEventListener("keydown", onKey);
   }, [sidebarOpen]);
 
+  // Solo se desplaza el hilo: a cero al abrir un archivado, y al final al enviar o volver.
   useEffect(() => {
-    if (!selected) endRef.current?.scrollIntoView({ block: "end" });
-  }, [turns.length, selected]);
+    const thread = threadRef.current;
+    if (!thread) return;
+    const onScroll = () => {
+      pinToBottom.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+    };
+    thread.addEventListener("scroll", onScroll, { passive: true });
+    return () => thread.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (!thread) return;
+    if (selected) {
+      wasAtEnd.current = pinToBottom.current;
+      pinToBottom.current = false;
+      thread.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
+    if (!wasAtEnd.current || !turns.length) return;
+    pinToBottom.current = true;
+    const frame = requestAnimationFrame(() => thread.scrollTo({ top: thread.scrollHeight, behavior: "auto" }));
+    return () => cancelAnimationFrame(frame);
+  }, [selected, turns.length]);
+
+  // Los medios remontados cambian de tamaño después: se reancla solo si el usuario seguía al final.
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (selected || !turns.length || !thread) return;
+    const pin = () => {
+      if (!pinToBottom.current) return;
+      thread.scrollTo({ top: thread.scrollHeight, behavior: "auto" });
+    };
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(pin) : null;
+    thread.querySelectorAll(".chat-idea, .refine-frame, .refine-result, .refine-media").forEach((node) => observer?.observe(node));
+    const media = Array.from(thread.querySelectorAll("img, video"));
+    media.forEach((el) => { el.addEventListener("load", pin); el.addEventListener("loadedmetadata", pin); });
+    pin();
+    return () => {
+      observer?.disconnect();
+      media.forEach((el) => { el.removeEventListener("load", pin); el.removeEventListener("loadedmetadata", pin); });
+    };
+  }, [turns, selected]);
+
+  // Al enviar, el foco pasa al último turno sin arrastrar el documento.
+  useEffect(() => {
+    if (turns.length > prevTurns.current) {
+      threadRef.current?.querySelector<HTMLElement>(".chat-turn:last-child")?.focus({ preventScroll: true });
+    }
+    prevTurns.current = turns.length;
+  }, [turns.length]);
 
   const doLogout = async () => {
     const result = await logout();
@@ -119,6 +172,7 @@ export default function ChatPage() {
       setMessage("Inicia sesión para generar. Tu idea se conserva.");
       return;
     }
+    wasAtEnd.current = true;
     void submit({ mode, prompt: text, ratio, duration, resolution, file });
     closeArchived();
     setPrompt("");
@@ -201,7 +255,7 @@ export default function ChatPage() {
         {sidebarOpen && <button type="button" className="chat-scrim" aria-label="Cerrar historial" onClick={() => { setSidebarOpen(false); sidebarButton.current?.focus(); }} />}
 
         <main className="chat-main" aria-label="Conversación de generación" inert={sidebarOpen ? true : undefined}>
-          <div className="chat-thread">
+          <div className="chat-thread" ref={threadRef}>
             {selected ? (
               <section className="chat-archive" aria-labelledby="archive-title">
                 <div className="chat-archive-head">
@@ -245,7 +299,7 @@ export default function ChatPage() {
             ) : (
               <ul className="chat-turns">
                 {turns.map((turn) => (
-                  <li className="chat-turn" key={turn.id}>
+                  <li className="chat-turn" key={turn.id} tabIndex={-1}>
                     <article className="chat-idea" aria-label="Tu idea">
                       <p>{turn.prompt}</p>
                       <span className="chat-idea-meta">{turn.kind === "video" ? "Vídeo" : "Imagen"}</span>
@@ -255,87 +309,99 @@ export default function ChatPage() {
                 ))}
               </ul>
             )}
-            <div ref={endRef} />
           </div>
 
           <form className="chat-composer" id="chat-composer" onSubmit={send} noValidate>
-            <div className="chat-composer-top">
-              <div className="mode-toggle chat-mode" role="group" aria-label="Tipo de contenido">
-                <button type="button" className={"mode" + (isVideo ? " is-active" : "")} aria-pressed={isVideo} onClick={() => setMode("video")}>
-                  <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4 2.5 11.5 7 4 11.5Z" fill="currentColor" /></svg>
-                  Vídeo
-                </button>
-                <button type="button" className={"mode" + (!isVideo ? " is-active" : "")} aria-pressed={!isVideo} onClick={() => setMode("image")}>
-                  <svg viewBox="0 0 14 14" aria-hidden="true"><rect x="1.8" y="2.3" width="10.4" height="9.4" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.2" /><circle cx="5" cy="5.6" r="1.1" fill="currentColor" /><path d="m2.5 10 3-3 2 2 2.2-2.2 2.3 2.4" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" /></svg>
-                  Imagen
-                </button>
-              </div>
-            </div>
-            <label className="sr-only" htmlFor="chat-prompt">Describe lo que quieres generar</label>
-            <textarea
-              id="chat-prompt"
-              rows={2}
-              maxLength={600}
-              value={prompt}
-              onChange={(e) => { setPrompt(e.target.value); setMessage(""); }}
-              placeholder={isVideo ? "Describe el vídeo que quieres generar…" : "Describe la imagen que quieres generar…"}
-            />
-            <div className="chat-composer-toolbar">
-              <div className="tb-left">
-                {isVideo && (
-                  <>
-                    <button type="button" className="icon-btn" aria-label="Adjuntar imagen de referencia" title="Imagen de referencia" onClick={() => fileInput.current?.click()}>
-                      <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
-                    </button>
-                    <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
-                    {file && (
-                      <span className="ref-chip">
-                        <span>{file.name}</span>
-                        <button type="button" aria-label="Quitar imagen de referencia" onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ""; }}>×</button>
-                      </span>
-                    )}
-                  </>
-                )}
-                <label className="select">
-                  <span className="sr-only">Formato</span>
-                  <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
-                    <option>16:9</option>
-                    <option>9:16</option>
-                    <option>1:1</option>
-                    <option>4:3</option>
-                  </select>
-                  <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
-                </label>
-                {isVideo && (
-                  <label className="select">
-                    <span className="sr-only">Duración</span>
-                    <select value={duration} onChange={(e) => setDuration(e.target.value)}>
-                      <option value="5">5 s</option>
-                      <option value="10">10 s</option>
+            <div className="chat-composer-panel">
+              <label className="sr-only" htmlFor="chat-prompt">Describe lo que quieres generar</label>
+              <textarea
+                id="chat-prompt"
+                rows={1}
+                maxLength={600}
+                value={prompt}
+                onChange={(e) => { setPrompt(e.target.value); setMessage(""); }}
+                placeholder={isVideo ? "Describe el vídeo que quieres generar…" : "Describe la imagen que quieres generar…"}
+              />
+              {isVideo && (
+                <div className="chat-composer-meta">
+                  <span className="cost">Coste estimado: {formatUsd(estimateVideoCostUsd(resolution, Number(duration)))}</span>
+                </div>
+              )}
+              <div className="chat-composer-actions">
+                <div className="mode-toggle chat-mode" role="group" aria-label="Tipo de contenido">
+                  <label className="chat-mode-select">
+                    <span className="sr-only">Tipo de contenido</span>
+                    <select value={mode} onChange={(e) => setMode(e.target.value === "image" ? "image" : "video")}>
+                      <option value="video">Vídeo</option>
+                      <option value="image">Imagen</option>
                     </select>
                     <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
                   </label>
-                )}
-                {isVideo && (
-                  <label className="select">
-                    <span className="sr-only">Resolución</span>
-                    <select value={resolution} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
-                      {VIDEO_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
-                    </select>
-                    <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
-                  </label>
-                )}
-              </div>
-              <div className="tb-right">
-                {isVideo && <span className="cost">Coste estimado: {formatUsd(estimateVideoCostUsd(resolution, Number(duration)))}</span>}
+                </div>
+                <button
+                  type="button"
+                  className="chat-options-toggle"
+                  aria-expanded={optionsOpen}
+                  aria-controls="chat-options"
+                  onClick={() => setOptionsOpen((open) => !open)}
+                >
+                  Opciones
+                </button>
                 <button className="btn-generate" type="submit" disabled={submitting}>
                   {submitting ? "GENERANDO…" : "GENERAR"}
                   <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9 9 3M4 3h5v5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
               </div>
+              {optionsOpen && (
+                <div className="chat-composer-toolbar" id="chat-options">
+                  {isVideo && (
+                    <>
+                      <button type="button" className="icon-btn" aria-label="Adjuntar imagen de referencia" title="Imagen de referencia" onClick={() => fileInput.current?.click()}>
+                        <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+                      </button>
+                      <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
+                      {file && (
+                        <span className="ref-chip">
+                          <span>{file.name}</span>
+                          <button type="button" aria-label="Quitar imagen de referencia" onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ""; }}>×</button>
+                        </span>
+                      )}
+                    </>
+                  )}
+                  <label className="select">
+                    <span className="sr-only">Formato</span>
+                    <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
+                      <option>16:9</option>
+                      <option>9:16</option>
+                      <option>1:1</option>
+                      <option>4:3</option>
+                    </select>
+                    <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+                  </label>
+                  {isVideo && (
+                    <label className="select">
+                      <span className="sr-only">Duración</span>
+                      <select value={duration} onChange={(e) => setDuration(e.target.value)}>
+                        <option value="5">5 s</option>
+                        <option value="10">10 s</option>
+                      </select>
+                      <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+                    </label>
+                  )}
+                  {isVideo && (
+                    <label className="select">
+                      <span className="sr-only">Resolución</span>
+                      <select value={resolution} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
+                        {VIDEO_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                      </select>
+                      <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+                    </label>
+                  )}
+                </div>
+              )}
+              {message && <p className="form-msg" role="status" aria-live="polite">{message}</p>}
             </div>
-            {message && <p className="form-msg" role="status" aria-live="polite">{message}</p>}
-            <p className="chat-composer-note">Un envío a la vez. Si no hay confirmación, no se reintenta solo: consulta el estado o el Historial.</p>
+            <p className="chat-composer-note">Sin confirmación no se reintenta solo: consulta el estado o el Historial.</p>
           </form>
         </main>
       </div>

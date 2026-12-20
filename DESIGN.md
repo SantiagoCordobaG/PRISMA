@@ -6,9 +6,9 @@ La portada y el chat comparten el fondo grafito, las superficies oscuras, los te
 
 ## Chat de creación
 
-- **Conversación:** la idea va a la derecha; su estado o resultado, a la izquierda. El formulario se mantiene al pie. La portada sigue siendo el punto de entrada; abrir un trabajo anterior no envía una solicitud.
+- **Conversación:** cabecera discreta, burbuja de la idea a la derecha y archivo o estado a la izquierda, en una columna centrada. El hilo se desplaza por separado; el compositor queda debajo en una sola superficie, con opciones secundarias plegables. El medio conserva sus proporciones sin quedar bajo la caja de texto.
 - **Marco de espera:** la trama de puntos y la neblina adaptan el `RefineFrame` de referencia a los tonos de PRISMA. La etiqueta comunica «Enviando», «En cola» o «Generando» sin inventar porcentajes. El archivo cargado se revela brevemente y conserva sus proporciones. Si se prefiere movimiento reducido, se mantienen la trama y el estado sin animación.
-- **Historial:** panel desplegable a la izquierda, con miniaturas recortadas solo para la lista. El resultado completo se abre al seleccionar una fila; si el navegador no puede mostrar la portada, se mantiene el acceso al archivo guardado. `Escape` cierra y devuelve el foco.
+- **Navegación e historial:** «Chat» abre el hilo sin generar; «Abrir en el chat» funciona tanto en la portada como en el panel lateral. La vista del archivo conserva la escala del chat y permite regresar al hilo actual. Las miniaturas son recortadas solo en la lista; se mantiene el acceso al archivo guardado aunque no haya vista previa. `Escape` cierra el panel y devuelve el foco.
 - **Recursos:** el chat no añade fotografías, vídeos ni fuentes de producción. Las capturas de prueba usan un JPG de ejemplo de la galería y un MP4 sintético local; no representan resultados de una generación facturada.
 
 Referencias técnicas: `app/chat/chat.css`, `app/components/RefineFrame.tsx` y `.ai/review.md`.

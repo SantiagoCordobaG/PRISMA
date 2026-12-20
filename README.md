@@ -9,13 +9,15 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 ## Crear en el chat
 
-Escribe la primera idea en la portada. Con la sesión iniciada, **Generar** abre `/chat` con tu mensaje y el estado de la solicitud. La imagen se muestra completa y el vídeo se puede reproducir desde el chat. Escribe las siguientes ideas en el cuadro inferior; cada envío solicita una generación independiente.
+Pulsa **Chat** en la cabecera de la portada para entrar sin generar. Si ya escribiste tu primera idea en la portada, con la sesión iniciada también puedes pulsar **Generar**: `/chat` se abre con tu mensaje y el estado de la solicitud.
+
+La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige **Vídeo** o **Imagen** en el cuadro inferior y abre **Opciones** para cambiar el formato o, en modo Vídeo, la duración y la resolución. Cada envío solicita una generación independiente.
 
 La conversación actual se conserva en la pestaña. Después de recargar, abre el **Historial** para recuperar las generaciones registradas.
 
 ## Historial compartido
 
-Abre la misma web en el móvil o el PC, inicia sesión y entra en **Historial** desde la portada o desde el panel izquierdo del chat. Las generaciones guardadas muestran una miniatura de la imagen o un fotograma del vídeo, cuando el archivo se puede cargar. En el chat puedes abrir un trabajo anterior sin generar otra vez.
+Abre la misma web en el móvil o el PC, inicia sesión y entra en **Historial** desde la portada o desde el panel izquierdo del chat. Las generaciones guardadas muestran una miniatura de la imagen o un fotograma del vídeo, cuando el archivo se puede cargar. Usa **Abrir en el chat** para revisar un trabajo sin generar otra vez y **Volver al chat actual** para regresar a tu conversación.
 
 Todos los que conocen la contraseña de PRISMA pueden leer los textos y abrir los archivos del grupo. No hay cuentas individuales. No compartas la contraseña con quien no deba tener ese acceso.
 

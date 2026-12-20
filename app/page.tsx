@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import DotGrid from "./components/DotGrid";
 import GeneratorForm from "./components/GeneratorForm";
 import Gallery from "./components/Gallery";
@@ -9,7 +11,8 @@ import LoginDialog from "./components/LoginDialog";
 import { useChat } from "./components/ChatProvider";
 
 export default function Page() {
-  const { authenticated, sessionError, setAuthenticated, logout } = useChat();
+  const router = useRouter();
+  const { authenticated, sessionError, setAuthenticated, logout, openArchived, closeArchived } = useChat();
   const [loginOpen, setLoginOpen] = useState(false);
 
   return (
@@ -33,6 +36,7 @@ export default function Page() {
 
         <div className="topbar-right">
           {sessionError && <span className="session-msg" role="alert">{sessionError}</span>}
+          <Link className="history-link chat-link" href="/chat" onClick={() => closeArchived()}>Chat</Link>
           {authenticated ? (
             <>
               <a className="history-link" href="#historial">Historial</a>
@@ -71,7 +75,13 @@ export default function Page() {
           <hr className="hero-rule" />
         </section>
 
-        {authenticated && <History authenticated={authenticated} onExpired={() => setAuthenticated(false)} />}
+        {authenticated && (
+          <History
+            authenticated={authenticated}
+            onExpired={() => setAuthenticated(false)}
+            onSelect={(item) => { openArchived(item); router.push("/chat"); }}
+          />
+        )}
 
         <Gallery />
       </main>
