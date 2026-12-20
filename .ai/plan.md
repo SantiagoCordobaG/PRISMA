@@ -1,4 +1,69 @@
-# Software · PRISMA · v3 vigente
+# Software · PRISMA · v6 vigente · Publicación del chat
+
+Objetivo: publicar la versión v5 aprobada en `https://prisma-dun-nine.vercel.app` y confirmar el recorrido desde su portada a su chat.
+
+1. **R31.** Confirmar que el código publicado coincide con el validado en v5. Registrar en Git solo la interfaz y su documentación (`app/chat/`, los componentes editados, `app/{globals.css,layout.tsx,page.tsx}`, `README.md`, `DESIGN.md`). Enviar a `origin/main` como avance normal, sin alterar la historia.
+2. **R32.** Verificar `/` y `/chat/` en el dominio público y ejecutar una comprobación de navegador sobre ese dominio: primer envío desde la portada → `/chat`, una sola solicitud simulada, burbuja y estado. Las API de sesión, generación e historial se simulan exclusivamente dentro del navegador de prueba; no se hace un POST real ni se comparte contraseña.
+
+Fuera de alcance: nueva implementación o corrección de v5, forzar Git, incluir notas locales o secretos, instalar CLI, cambiar variables/despliegues de otros proyectos, modificar Supabase/SQL y consumir créditos.
+
+- `git diff --cached --check` → sin salida; `git push origin main` → avance sin force; `git ls-remote --exit-code origin refs/heads/main` → coincide con `git rev-parse HEAD`.
+- `for path in / /chat/; do curl -fsSL -o /dev/null -w '%{http_code} %{url_effective}\n' "https://prisma-dun-nine.vercel.app$path"; done` → dos `200`, en el mismo dominio. `curl` sin sesión a `/api/history` → `401`.
+- Comprobación aislada del navegador público → ubicación `/chat`, burbuja y estado «Generando imagen»; `1` POST interceptado, `0` POST reales. El resto de la matriz se conserva en v5 y no se repite.
+
+Riesgo: un avance de Git por sí solo no acredita el despliegue. Si el dominio conserva la versión anterior, informar por separado el estado de Git y el de Vercel; no cambiar vinculación o credenciales sin confirmación.
+
+# Software · PRISMA · v5 cerrada localmente · Chat y portadas
+
+Objetivo: iniciar una generación desde la portada y continuar en `/chat` con la idea enviada, el estado, el resultado y acceso visual al historial privado.
+
+Alcance: interfaz de la portada, chat y vista del historial existente. Fuera de alcance: desplegar o publicar, gastar créditos, modificar las API, Supabase/SQL o la autenticación del servidor, crear cuentas o conversaciones persistentes, cambiar modelos o enviar al proveedor mensajes anteriores como contexto.
+
+1. **R26.** Con sesión activa, el primer envío válido en `/` navega a `/chat` en el mismo origen y dispara un solo POST. El chat muestra esa idea y admite envíos siguientes sin perder los turnos de la pestaña. Conserva tipo, formato, duración, resolución, coste indicativo y adjunto válido. Si falta sesión, conservar el borrador al pedir acceso y no enviar automáticamente tras autenticación. La entrada directa a `/chat` funciona sin reenvíos.
+2. **R27.** Burbuja del usuario a la derecha; al lado izquierdo de la conversación, marco de generación inspirado en el `RefineFrame` aportado: neblina/barrido suave, puntos y etiqueta inferior para el estado real de envío/cola/generación. Al cargar el archivo, transición breve a imagen completa o vídeo con controles y enlace. No simular porcentaje, refinado del proveedor, fotogramas adelantados ni cancelación. El compositor queda visible al pie. Conservar consulta por ticket, límite de espera y advertencia de envío incierto sin auto-reenvío. Al salir o caducar, ocultar y limpiar turnos, tickets/medios e historial; abortar consultas obsoletas. No poner datos privados en URL, almacenamiento persistente ni logs.
+3. **R28.** Historial desplegable a la izquierda (adaptable a móvil) con filas seleccionables para abrir el trabajo sin generar de nuevo; volver al chat actual conserva el trabajo en curso. La vista de la portada conserva el acceso actual a historial y galería. Ambas vistas muestran miniatura de imagen o fotograma del vídeo guardado desde `/api/history/file?id=…` con sesión; sin reproducción automática ni descargas masivas de vídeo. Mantener paginación, refresco, estado vacío, pendiente/error y enlaces privados. Si el fichero no carga, mostrar alternativa que permita abrirlo sin fingir que hay portada.
+4. **R29.** 320–1440 px sin recortes ni desbordamiento horizontal, incluyendo controles de vídeo. Navegación, menú y compositor accesibles con teclado, foco visible, estados anunciados y respeto a movimiento reducido. No copiar marcas ni controles ajenos de la referencia.
+5. **R30.** Ajustar el README si cambia el recorrido documentado; no tocar configuración, dependencias, datos ni la galería. Adjuntar evidencia reproducible con respuestas locales simuladas.
+
+### Direction contract · `/chat` (Operate)
+
+- **THESIS:** la idea enviada y su resultado son el centro; las generaciones previas no ocupan el lienzo principal.
+- **OWN-WORLD:** fondo oscuro mate, controles compactos, tipografía y triángulo de PRISMA, lima para la acción, contraste claro entre burbuja propia, archivos y fondo.
+- **STORY:** enviar una idea, ver en qué estado está, abrir la pieza sin recortarla; recuperar otras piezas desde el lateral.
+- **FIRST VIEWPORT:** rail estrecho a la izquierda con historial expandible, título corto arriba, columna central de chat (aprox. 900 px máximo), burbuja alineada a la derecha, marco de puntos durante la espera y compositor anclado abajo. En móvil, historial como panel; ni el panel ni el teclado deben ensanchar la ventana.
+- **FORM:** referencia visual y `RefineFrame` del titular, adaptados a la identidad existente; trabajo code-led, `seed: none (unavailable)`. El gesto distintivo es la neblina que recorre el campo de puntos y da paso al archivo real. La trama se queda estática con movimiento reducido y la etiqueta sigue anunciando el estado; no se añade WebGL ni dependencias al proyecto.
+- **FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance. No se reemplaza el sistema visual existente ni se añaden recursos raster de producción.
+
+### Aceptación ejecutable
+
+- **A1.** `npm test` → exit 0, `# fail 0`. `npm run build` en copia sin `.env*` → exit 0 y ruta `/chat`, además de las API existentes.
+- **A2.** Servir esa compilación local con `npm run start -- --hostname 127.0.0.1 --port 3217`; `curl -fsSL -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3217/chat/` → `200`. No es un despliegue.
+- **A3.** Contra esa instancia, `node /tmp/opencode/prisma-chat-srCbpR66/chat-browser.cjs` → exit 0: inicio sin sesión y borrador, transición desde home y un POST con los parámetros, estados de imagen/vídeo y segundo envío, medios decodificados, portadas privadas de ambos tipos, selección/paginación y alternativa de error, nuevo acceso a chat y cierre/expiración sin filtración ni reenvíos. Medir 320/390/1440 px y capturar escritorio (en curso y resultado) y móvil (historial).
+- **A4.** `git diff --check` → sin salida; inspección de cambios, render de capturas y contraste/foco del panel. No hay cambios ni peticiones de generación remotas.
+
+Archivos esperados: `app/page.tsx`, `app/layout.tsx`, `app/chat/`, `app/components/GeneratorForm.tsx`, `app/components/History.tsx`, nuevos componentes/estado cliente en `app/`, CSS acotado al chat y a miniaturas, `README.md`, `DESIGN.md`, notas `.ai/`. Evidencia separada en `/tmp/opencode/prisma-chat-srCbpR66/`.
+
+Riesgos: cada envío es una operación con coste; evitar bucles, dobles POST y nuevos envíos al navegar o reabrir. Un vídeo puede no dar fotograma si falla el enlace o códec: no sustituirlo por una portada falsa. Los turnos de la pestaña no son persistentes; tras recarga la fuente durable sigue siendo Historial. El guardado de la copia sigue dependiendo de la infraestructura preexistente y no se verifica en producción en este bloque.
+
+# PRISMA · v4 anterior · Historial compartido
+
+Objetivo: recuperar las generaciones desde ambos móviles y el PC, copiando los archivos sin depender de una pestaña ni del equipo encendido.
+
+Alcance: mismo espacio privado para quienes conocen la contraseña. Sustituye la exclusión de Supabase e historial de v3, mantiene R11–R20 salvo exigir el registro previo a generar. Fuera: despliegue, aplicar SQL remoto, cuentas individuales, configurar servicios del titular, cobros, importar resultados antiguos, borrado y cambios de modelo.
+
+1. R21. Reservar en Supabase antes de enviar al proveedor; si falta configuración o falla la reserva, no gastar. Registrar tipo, prompt, fecha, estado e ID remoto antes de confirmar aceptación; conservar validación e idempotencia, sin reenvíos automáticos. Tratar explícitamente el envío incierto.
+2. R22. Sin navegador: tarea de Supabase Cron con Vault → POST protegido `/api/history/sync` en la web desplegada. Procesar pendientes por lotes acotados sin tickets; persistir estados terminales y copiar bytes a Storage privado con ruta determinista. No marcar guardado antes de la copia. Fallos transitorios recuperables, evitar carreras, no guardar enlaces temporales como resultado. Proteger destinos HTTPS, tipos, tamaño y tiempos.
+3. R23. Historial compartido paginado solo con sesión activa y sin caché. `GET /api/history?offset=0` → `{items:[{id,mode,prompt,createdAt,status}],hasMore}` (UUID, video/image, texto, ISO, submitting/queued/in_progress/completed/failed/unknown). `GET /api/history/file?id=<uuid>` → redirección temporal privada solo para guardados. No exponer secretos, rutas arbitrarias ni datos privados en logs. Tabla con RLS y privilegios restringidos. Migración no destructiva, instrucciones de reversión conservando datos.
+4. R24. Acceso «Historial» en móvil y escritorio tras entrar. Estado vacío, carga, errores, actualizar, anteriores y abrir archivos. Refrescar pendientes y tras aceptación sin repetir generación; limpiar al salir. Conservar aspecto, accesibilidad y flujo del generador. Diferenciar copia guardada de resultado temporal.
+5. R25. Documentar configuración, comprobaciones y límites. Archivos: `app/api/{generate,history}/`, `lib/`, `supabase/`, `tests/`, `.env.example`, `app/page.tsx`, `app/components/`, `app/globals.css`, `README.md`, `.ai/`.
+
+Aceptación local: `npm test` → 0 incluyendo dobles de proveedor, persistencia, archivo sin sesión de navegador, nueva sesión y límites de acceso; `npm run build` → 0 con las rutas anteriores, en copia sin secretos. `npm run start -- --hostname 127.0.0.1 --port 3196` y `curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3196/` → 200. `node /tmp/opencode/prisma-history-6Ymr2vs2/history.cjs` → 0 con API simulada a 320, 390 y 1440, recuperación, logout y sin desbordamiento. `git diff --check` → sin salida.
+
+Aceptación operativa, posterior a esta entrega en código: aplicar migración, configurar Vercel y Vault, y activar Cron según README; comprobar `GET /api/history` sin sesión → `401` y lectura autenticada. Con la siguiente generación que el titular decida pagar, cerrar la página tras confirmación y abrir el archivo guardado en otro dispositivo. La comprobación local no sustituye esta prueba.
+
+Riesgos: no hay configuración local de Supabase, no se puede validar la infraestructura remota con las pruebas locales. Depende del despliegue, Cron, secretos, almacenamiento disponible y plazo del proveedor. No hay transacción distribuida entre aceptación y guardado del identificador. La contraseña compartida da acceso a todos los textos y archivos. No prometer recuperación de trabajos previos o no confirmados.
+
+# Software · PRISMA · v3 anterior
 
 Objetivo: migrar el diseño de PRISMA a Next.js y TypeScript, con generación privada de vídeo Wan 3.0 e imagen SOUL V2 a través de Higgsfield y preparada para Vercel.
 
