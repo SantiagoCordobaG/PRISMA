@@ -892,3 +892,37 @@ body { margin: 0; }
   color: #ffd7d0;
   overflow-wrap: anywhere;
 }
+/* Miniaturas del historial (portada y lateral) */
+.history-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0c0d0f;
+}
+.history-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.history-thumb video { width: 100%; height: 100%; object-fit: cover; background: #0c0d0f; pointer-events: none; }
+.history-thumb-placeholder {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, #101113 30%, #17181b 50%, #101113 70%);
+  background-size: 220% 100%;
+  animation: thumb-shimmer 1.8s ease-in-out infinite;
+}
+.history-thumb-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+@keyframes thumb-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .history-thumb-placeholder { animation: none; }
+}

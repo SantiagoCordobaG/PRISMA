@@ -13,6 +13,8 @@ type HistoryItem = {
 type Props = {
   authenticated: boolean;
   onExpired: () => void;
+  onSelect?: (item: HistoryItem) => void;
+  compact?: boolean;
 };
 
 const PENDING = new Set(["submitting", "queued", "in_progress"]);
@@ -46,7 +48,51 @@ const normalizeItem = (value: unknown): HistoryItem | null => {
   };
 };
 
-export default function History({ authenticated, onExpired }: Props) {
+// Portada del archivo guardado: solo la ruta relativa con sesión, sin enlaces firmados.
+function HistoryThumb({ item }: { item: HistoryItem }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || visible) return;
+    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+  const src = `/api/history/file?id=${encodeURIComponent(item.id)}`;
+  return (
+    <div className="history-thumb" ref={ref}>
+      {!visible ? (
+        <span className="history-thumb-placeholder" aria-hidden="true" />
+      ) : failed ? (
+        <span className="history-thumb-fallback">Sin portada</span>
+      ) : item.mode === "image" ? (
+        <img src={src} alt={`Miniatura de ${item.prompt || "la imagen guardada"}`} loading="lazy" onError={() => setFailed(true)} />
+      ) : (
+        <video
+          src={`${src}#t=0.1`}
+          preload="metadata"
+          muted
+          playsInline
+          aria-label={`Fotograma del vídeo: ${item.prompt || "vídeo guardado"}`}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function History({ authenticated, onExpired, onSelect, compact }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -218,7 +264,7 @@ export default function History({ authenticated, onExpired }: Props) {
   if (!authenticated) return null;
 
   return (
-    <section className="history" id="historial" aria-labelledby="history-title">
+    <section className={"history" + (compact ? " is-compact" : "")} id={compact ? undefined : "historial"} aria-labelledby={compact ? undefined : "history-title"}>
       <div className="history-head">
         <div className="history-copy">
           <h2 id="history-title">Historial compartido</h2>
@@ -251,6 +297,7 @@ export default function History({ authenticated, onExpired }: Props) {
             const statusLabel = STATUS_LABEL[item.status] ?? "Desconocido";
             return (
               <li className="history-item" key={item.id}>
+                {item.status === "completed" && <HistoryThumb item={item} />}
                 <div className="history-item-head">
                   <span className="history-mode">{item.mode === "image" ? "Imagen" : item.mode === "video" ? "Vídeo" : "Contenido"}</span>
                   <span className={"history-status is-" + (STATUS_LABEL[item.status] ? item.status : "unknown")}>{statusLabel}</span>
@@ -258,6 +305,11 @@ export default function History({ authenticated, onExpired }: Props) {
                 </div>
                 <p className="history-prompt">{item.prompt}</p>
                 <div className="history-item-foot">
+                  {onSelect && (
+                    <button type="button" className="history-open" onClick={() => onSelect(item)}>
+                      Abrir en el chat
+                    </button>
+                  )}{" "}
                   {item.status === "completed" ? (
                     <a className="history-open" href={`/api/history/file?id=${encodeURIComponent(item.id)}`} target="_blank" rel="noopener noreferrer">
                       Abrir guardado ↗

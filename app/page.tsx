@@ -1,39 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import DotGrid from "./components/DotGrid";
 import GeneratorForm from "./components/GeneratorForm";
 import Gallery from "./components/Gallery";
 import History from "./components/History";
 import LoginDialog from "./components/LoginDialog";
+import { useChat } from "./components/ChatProvider";
 
 export default function Page() {
-  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const { authenticated, sessionError, setAuthenticated, logout } = useChat();
   const [loginOpen, setLoginOpen] = useState(false);
-  const [logoutError, setLogoutError] = useState("");
-
-  useEffect(() => {
-    let alive = true;
-    fetch("/api/session")
-      .then((r) => (r.ok ? r.json() : { authenticated: false }))
-      .then((d) => { if (alive) setAuthenticated(Boolean(d.authenticated)); })
-      .catch(() => { if (alive) setAuthenticated(false); });
-    return () => { alive = false; };
-  }, []);
-
-  const logout = async () => {
-    setLogoutError("");
-    try {
-      const res = await fetch("/api/session", { method: "DELETE" });
-      if (!res.ok) {
-        setLogoutError("No se pudo cerrar la sesión. Inténtalo de nuevo.");
-        return;
-      }
-      setAuthenticated(false);
-    } catch {
-      setLogoutError("No se pudo cerrar la sesión: sin conexión con el servidor.");
-    }
-  };
 
   return (
     <>
@@ -55,14 +32,14 @@ export default function Page() {
         </nav>
 
         <div className="topbar-right">
-          {logoutError && <span className="session-msg" role="alert">{logoutError}</span>}
+          {sessionError && <span className="session-msg" role="alert">{sessionError}</span>}
           {authenticated ? (
             <>
               <a className="history-link" href="#historial">Historial</a>
-              <button className="login" type="button" onClick={logout}>Salir</button>
+              <button className="login" type="button" onClick={() => { void logout(); }}>Salir</button>
             </>
           ) : (
-            <button className="login" type="button" onClick={() => { setLogoutError(""); setLoginOpen(true); }}>Iniciar sesión</button>
+            <button className="login" type="button" onClick={() => setLoginOpen(true)}>Iniciar sesión</button>
           )}
         </div>
       </header>
@@ -78,7 +55,6 @@ export default function Page() {
           <GeneratorForm
             authenticated={Boolean(authenticated)}
             onRequireLogin={() => setLoginOpen(true)}
-            onExpired={() => setAuthenticated(false)}
           />
 
           <button

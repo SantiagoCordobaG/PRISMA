@@ -1,0 +1,360 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+
+export type TurnKind = "video" | "image";
+export type TurnStatus = "sending" | "queued" | "in_progress" | "completed" | "failed" | "timeout" | "uncertain";
+
+export type ChatTurn = {
+  id: string;
+  prompt: string;
+  kind: TurnKind;
+  ratio: string;
+  status: TurnStatus;
+  message: string;
+  ticket: string | null;
+  resultUrl: string | null;
+  createdAt: number;
+};
+
+export type SubmitInput = {
+  mode: TurnKind;
+  prompt: string;
+  ratio: string;
+  duration: string;
+  resolution: string;
+  file: File | null;
+};
+
+export type ArchivedItem = { id: string; mode: string; prompt: string; status: string; createdAt?: string };
+
+type ChatContextValue = {
+  turns: ChatTurn[];
+  submitting: boolean;
+  authenticated: boolean | null;
+  sessionError: string;
+  selected: ArchivedItem | null;
+  submit: (input: SubmitInput) => Promise<void>;
+  consult: (ticket: string) => void;
+  openArchived: (item: ArchivedItem) => void;
+  closeArchived: () => void;
+  clear: () => void;
+  refreshSession: () => Promise<void>;
+  setAuthenticated: (value: boolean) => void;
+  logout: () => Promise<{ ok: boolean; error?: string }>;
+};
+
+const MAX_MINUTES = 15;
+const ChatContext = createContext<ChatContextValue | null>(null);
+
+const uid = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `t-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+export function useChat() {
+  const ctx = useContext(ChatContext);
+  if (!ctx) throw new Error("useChat debe usarse dentro de ChatProvider");
+  return ctx;
+}
+
+export default function ChatProvider({ children }: { children: React.ReactNode }) {
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [authenticated, setAuthenticatedState] = useState<boolean | null>(null);
+  const [sessionError, setSessionError] = useState("");
+  const [selected, setSelected] = useState<ArchivedItem | null>(null);
+  const submittingRef = useRef(false);
+  const submitSeq = useRef(0);
+  const epoch = useRef(0);
+  const sessionSeq = useRef(0);
+  const timers = useRef(new Map<string, number>());
+  const aborts = useRef(new Map<string, AbortController>());
+  const pollSeq = useRef(new Map<string, number>());
+  const polling = useRef(new Set<string>());
+  const mounted = useRef(true);
+
+  const clear = useCallback(() => {
+    epoch.current += 1;
+    submitSeq.current += 1;
+    pollSeq.current.clear();
+    polling.current.clear();
+    for (const timer of timers.current.values()) window.clearTimeout(timer);
+    timers.current.clear();
+    for (const controller of aborts.current.values()) controller.abort();
+    aborts.current.clear();
+    submittingRef.current = false;
+    setSubmitting(false);
+    setTurns([]);
+    setSelected(null);
+  }, []);
+
+  const expire = useCallback(() => {
+    clear();
+    setAuthenticatedState(false);
+    setSessionError("La sesión ha caducado. Inicia sesión de nuevo: no se ha reenviado nada.");
+  }, [clear]);
+
+  useEffect(() => {
+    mounted.current = true;
+    const currentAborts = aborts.current;
+    const currentTimers = timers.current;
+    return () => {
+      mounted.current = false;
+      epoch.current += 1;
+      for (const timer of currentTimers.values()) window.clearTimeout(timer);
+      for (const controller of currentAborts.values()) controller.abort();
+      currentTimers.clear();
+      currentAborts.clear();
+    };
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    const seq = ++sessionSeq.current;
+    try {
+      const res = await fetch("/api/session", { cache: "no-store", credentials: "same-origin" });
+      const data = await res.json().catch(() => ({}));
+      if (seq !== sessionSeq.current) return; // respuesta obsoleta tras login/logout
+      setAuthenticatedState(Boolean(res.ok && data.authenticated));
+    } catch {
+      if (seq === sessionSeq.current) setAuthenticatedState(false);
+    }
+  }, []);
+
+  useEffect(() => { void refreshSession(); }, [refreshSession]);
+
+  const setAuthenticated = useCallback((value: boolean) => {
+    sessionSeq.current += 1;
+    setSessionError("");
+    setAuthenticatedState(value);
+    if (!value) clear();
+  }, [clear]);
+
+  const logout = useCallback(async () => {
+    sessionSeq.current += 1;
+    try {
+      const res = await fetch("/api/session", { method: "DELETE" });
+      if (!res.ok) {
+        const error = "No se pudo cerrar la sesión en el servidor. Inténtalo de nuevo.";
+        setSessionError(error);
+        return { ok: false, error };
+      }
+      clear();
+      setSessionError("");
+      setAuthenticatedState(false);
+      return { ok: true };
+    } catch {
+      const error = "No se pudo cerrar la sesión: sin conexión con el servidor.";
+      setSessionError(error);
+      return { ok: false, error };
+    }
+  }, [clear]);
+
+  const patch = useCallback((id: string, changes: Partial<ChatTurn>) => {
+    setTurns((prev) => prev.map((turn) => (turn.id === id ? { ...turn, ...changes } : turn)));
+  }, []);
+
+  const poll = useCallback(
+    async (id: string, ticket: string, kind: TurnKind, startedAt: number, attempt: number, runEpoch: number) => {
+      if (!mounted.current || epoch.current !== runEpoch) return;
+      if (polling.current.has(ticket)) return;
+      polling.current.add(ticket);
+      const run = (pollSeq.current.get(id) ?? 0) + 1;
+      pollSeq.current.set(id, run);
+      try {
+        if (Date.now() - startedAt > MAX_MINUTES * 60 * 1000) {
+          patch(id, {
+            status: "timeout",
+            message: "La generación sigue pendiente. Puedes consultar el estado sin volver a enviarla.",
+          });
+          return;
+        }
+        const controller = new AbortController();
+        aborts.current.set(id, controller);
+        const res = await fetch(`/api/generate?ticket=${encodeURIComponent(ticket)}`, {
+          signal: controller.signal,
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        aborts.current.delete(id);
+        if (!mounted.current || epoch.current !== runEpoch) return;
+        if (res.status === 401) {
+          expire();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (epoch.current !== runEpoch) return;
+        if (!res.ok) {
+          patch(id, {
+            status: "uncertain",
+            message: typeof data.error === "string" ? data.error : "No se pudo consultar el estado. El ticket se conserva.",
+          });
+          if (res.status >= 500) window.dispatchEvent(new Event("prisma:history-refresh"));
+          return;
+        }
+        if (data.status === "completed" && data.url) {
+          patch(id, {
+            status: "completed",
+            resultUrl: String(data.url),
+            ticket: null,
+            message: "Resultado temporal. Comprueba la copia guardada en el Historial.",
+          });
+          window.dispatchEvent(new Event("prisma:history-refresh"));
+          return;
+        }
+        if (data.status === "queued" || data.status === "in_progress") {
+          patch(id, {
+            status: data.status,
+            message: data.status === "queued" ? "En cola" : kind === "video" ? "Generando vídeo" : "Generando imagen",
+          });
+          const next = attempt + 1;
+          const delay = Math.min(10000, 2000 + next * 1000);
+          const timer = window.setTimeout(() => {
+            timers.current.delete(id);
+            void poll(id, ticket, kind, startedAt, next, runEpoch);
+          }, delay);
+          timers.current.set(id, timer);
+          return;
+        }
+        patch(id, {
+          status: "failed",
+          message: typeof data.error === "string" ? data.error : "La generación terminó sin resultado.",
+        });
+      } catch (err) {
+        aborts.current.delete(id);
+        if (!mounted.current || epoch.current !== runEpoch) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        patch(id, {
+          status: "uncertain",
+          message: "No se pudo consultar el estado por un problema de red. El ticket se conserva: puedes consultarlo de nuevo.",
+        });
+      } finally {
+        // Solo la consulta vigente libera su ticket; una cadena obsoleta no toca la guarda nueva.
+        if (pollSeq.current.get(id) === run) polling.current.delete(ticket);
+      }
+    },
+    [expire, patch]
+  );
+
+  const submit = useCallback(
+    async (input: SubmitInput) => {
+      if (submittingRef.current) return;
+      const text = input.prompt.trim();
+      if (!text) return;
+      submittingRef.current = true;
+      setSubmitting(true);
+      setSessionError("");
+      const run = ++submitSeq.current;
+      const id = uid();
+      const runEpoch = epoch.current;
+      const kind = input.mode;
+      setTurns((prev) => [
+        ...prev,
+        {
+          id,
+          prompt: text,
+          kind,
+          ratio: input.ratio,
+          status: "sending",
+          message: "Enviando",
+          ticket: null,
+          resultUrl: null,
+          createdAt: Date.now(),
+        },
+      ]);
+      const body = new FormData();
+      body.append("mode", kind);
+      body.append("prompt", text.slice(0, 600));
+      body.append("ratio", input.ratio);
+      if (kind === "video") {
+        body.append("duration", input.duration);
+        body.append("resolution", input.resolution);
+        if (input.file) body.append("image", input.file);
+      }
+      const controller = new AbortController();
+      aborts.current.set(id, controller);
+      try {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Idempotency-Key": uid() },
+          body,
+          signal: controller.signal,
+        });
+        aborts.current.delete(id);
+        if (!mounted.current || epoch.current !== runEpoch) return;
+        if (res.status === 401) {
+          expire();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (epoch.current !== runEpoch) return;
+        if (!res.ok) {
+          const base = typeof data.error === "string" ? data.error + " " : "";
+          patch(id, {
+            status: res.status >= 500 ? "uncertain" : "failed",
+            message: base + (res.status >= 500
+              ? "No se pudo confirmar el envío. Consulta el Historial antes de reenviar."
+              : "No se pudo iniciar la generación."),
+          });
+          if (res.status >= 500) window.dispatchEvent(new Event("prisma:history-refresh"));
+          return;
+        }
+        if (data.ticket) {
+          const initialState = data.status === "in_progress" ? "in_progress" : "queued";
+          patch(id, {
+            ticket: String(data.ticket),
+            status: initialState,
+            message: initialState === "in_progress" ? (kind === "video" ? "Generando vídeo" : "Generando imagen") : "En cola",
+          });
+          window.dispatchEvent(new Event("prisma:history-refresh"));
+          void poll(id, String(data.ticket), kind, Date.now(), 0, runEpoch);
+          return;
+        }
+        if (data.url) {
+          patch(id, { status: "completed", resultUrl: String(data.url), message: "Resultado listo." });
+          window.dispatchEvent(new Event("prisma:history-refresh"));
+          return;
+        }
+        patch(id, { status: "failed", message: "El servidor no devolvió un ticket de generación." });
+      } catch (err) {
+        aborts.current.delete(id);
+        if (!mounted.current || epoch.current !== runEpoch) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        patch(id, {
+          status: "uncertain",
+          message: "No se pudo confirmar el envío por un problema de red. No se reintenta automáticamente: consulta el Historial antes de volver a generar.",
+        });
+      } finally {
+        // Un finally obsoleto no libera la guarda de un envío más nuevo.
+        if (submitSeq.current === run) {
+          submittingRef.current = false;
+          if (mounted.current) setSubmitting(false);
+        }
+      }
+    },
+    [expire, patch, poll]
+  );
+
+  const consult = useCallback(
+    (ticket: string) => {
+      const turn = [...turns].reverse().find((item) => item.ticket === ticket);
+      if (!turn || polling.current.has(ticket)) return;
+      patch(turn.id, { status: "queued", message: "Consultando de nuevo…" });
+      void poll(turn.id, ticket, turn.kind, Date.now(), 0, epoch.current);
+    },
+    [patch, poll, turns]
+  );
+
+  const openArchived = useCallback((item: ArchivedItem) => setSelected(item), []);
+  const closeArchived = useCallback(() => setSelected(null), []);
+
+  const value = useMemo<ChatContextValue>(
+    () => ({
+      turns, submitting, authenticated, sessionError, selected,
+      submit, consult, openArchived, closeArchived, clear, refreshSession, setAuthenticated, logout,
+    }),
+    [turns, submitting, authenticated, sessionError, selected, submit, consult, openArchived, closeArchived, clear, refreshSession, setAuthenticated, logout]
+  );
+
+  return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
+}

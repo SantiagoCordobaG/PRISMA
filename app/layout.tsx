@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import ChatProvider from "./components/ChatProvider";
 
 export const metadata: Metadata = {
   title: "PRISMA · Imagina. Crea. Anima.",
@@ -10,7 +11,9 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es">
-      <body>{children}</body>
+      <body>
+        <ChatProvider>{children}</ChatProvider>
+      </body>
     </html>
   );
 }

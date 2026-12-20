@@ -7,13 +7,21 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 | Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y, opcionalmente, una imagen inicial JPEG, PNG o WebP de hasta 3 MiB |
 | Imagen | SOUL V2 | Texto |
 
+## Crear en el chat
+
+Escribe la primera idea en la portada. Con la sesión iniciada, **Generar** abre `/chat` con tu mensaje y el estado de la solicitud. La imagen se muestra completa y el vídeo se puede reproducir desde el chat. Escribe las siguientes ideas en el cuadro inferior; cada envío solicita una generación independiente.
+
+La conversación actual se conserva en la pestaña. Después de recargar, abre el **Historial** para recuperar las generaciones registradas.
+
 ## Historial compartido
 
-Abre la misma web en el móvil o el PC, inicia sesión y entra en **Historial**. Todos los que conocen la contraseña de PRISMA pueden leer los textos y abrir los archivos del grupo. No hay cuentas individuales. No compartas la contraseña con quien no deba tener ese acceso.
+Abre la misma web en el móvil o el PC, inicia sesión y entra en **Historial** desde la portada o desde el panel izquierdo del chat. Las generaciones guardadas muestran una miniatura de la imagen o un fotograma del vídeo, cuando el archivo se puede cargar. En el chat puedes abrir un trabajo anterior sin generar otra vez.
+
+Todos los que conocen la contraseña de PRISMA pueden leer los textos y abrir los archivos del grupo. No hay cuentas individuales. No compartas la contraseña con quien no deba tener ese acceso.
 
 Espera a que PRISMA confirme el envío antes de cerrar la página o apagar el PC. El identificador del trabajo queda registrado en Supabase. Una tarea en la nube consulta a Higgsfield y copia el vídeo o la imagen a almacenamiento privado aunque todos los navegadores estén cerrados. Puedes volver a iniciar sesión desde otro dispositivo sin repetir la generación ni conservar el ticket del primero.
 
-El resultado que aparece en el generador usa un enlace **temporal**. Solo el estado de guardado en el historial confirma la copia. Si caduca un enlace de acceso al archivo guardado, vuelve a abrirlo desde el historial. No se importan automáticamente trabajos anteriores a la activación. Los archivos ocupan espacio en tu proyecto de Supabase; vigila el uso y conserva una copia independiente de lo importante.
+El resultado recién generado que aparece en el chat usa un enlace **temporal**. Solo el estado **Guardado** en el historial confirma la copia. Si caduca un enlace de acceso al archivo guardado, vuelve a abrirlo desde el historial. No se importan automáticamente trabajos anteriores a la activación. Los archivos ocupan espacio en tu proyecto de Supabase; vigila el uso y conserva una copia independiente de lo importante.
 
 Si la conexión se corta antes de la confirmación, revisa el historial y la cuenta del proveedor antes de volver a generar. Una aceptación en Higgsfield seguida de un fallo al registrar su identificador requiere comprobación manual. No pulses **Generar** para consultar el progreso: sería otra solicitud de pago.
 
