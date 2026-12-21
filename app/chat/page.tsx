@@ -8,6 +8,7 @@ import LoginDialog from "../components/LoginDialog";
 import RefineFrame from "../components/RefineFrame";
 import { useChat } from "../components/ChatProvider";
 import { validateImageFile } from "../components/image-prep";
+import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import {
   DEFAULT_VIDEO_RESOLUTION,
@@ -184,23 +185,37 @@ export default function ChatPage() {
     setMessage("");
   };
 
-  const onFiles = (list: FileList | null) => {
+  const addFiles = (incoming: File[]): number => {
     setMessage("");
-    if (!list?.length) return;
-    const incoming = Array.from(list);
-    const room = Math.max(0, MAX_VIDEO_REFERENCES - files.length);
-    const accepted = incoming.slice(0, room);
+    if (!incoming.length) return 0;
     const added: Attachment[] = [];
-    for (const f of accepted) {
+    let invalidMessage = "";
+    let overLimit = 0;
+    // Valida cada archivo antes de consumir cupo: un inválido no bloquea al siguiente.
+    for (const f of incoming) {
       const invalid = validateImageFile(f);
-      if (invalid) { setMessage(invalid); continue; }
+      if (invalid) { invalidMessage = invalid; continue; }
+      if (files.length + added.length >= MAX_VIDEO_REFERENCES) { overLimit += 1; continue; }
       added.push({ id: `${f.name}-${f.size}-${crypto.randomUUID?.() ?? Math.random().toString(16)}`, file: f, url: URL.createObjectURL(f) });
     }
-    if (incoming.length > accepted.length) {
-      setMessage(`Máximo ${MAX_VIDEO_REFERENCES} fotos: quita alguna para añadir más.`);
-    }
+    if (invalidMessage) setMessage(invalidMessage);
+    else if (overLimit) setMessage(`Máximo ${MAX_VIDEO_REFERENCES} fotos: quita alguna para añadir más.`);
     if (added.length) setFiles((prev) => [...prev, ...added]);
+    return added.length;
+  };
+
+  const onFiles = (list: FileList | null) => {
+    addFiles(list ? Array.from(list) : []);
     if (fileInput.current) fileInput.current.value = "";
+  };
+
+  // Pegar en Vídeo: sólo fotos reales del evento; el texto sigue siendo nativo.
+  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!isVideo || stagingRef.current) return;
+    const images = imageFilesFromClipboard(event.clipboardData);
+    if (!images.length) return;
+    event.preventDefault();
+    if (addFiles(images)) setOptionsOpen(true);
   };
 
   const send = async (event: React.FormEvent) => {
@@ -385,6 +400,7 @@ export default function ChatPage() {
                 aria-invalid={promptLength(prompt) > MAX_PROMPT_CHARS}
                 aria-describedby="chat-prompt-count"
                 onChange={(e) => { setPrompt(e.target.value); setMessage(""); }}
+                onPaste={onPaste}
                 placeholder={isVideo ? "Describe el vídeo que quieres generar…" : "Describe la imagen que quieres generar…"}
               />
               <div className="chat-composer-meta">

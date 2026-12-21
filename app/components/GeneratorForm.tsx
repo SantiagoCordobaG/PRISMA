@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useChat } from "./ChatProvider";
 import { validateImageFile } from "./image-prep";
+import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, promptLength } from "../../lib/generation-limits";
 import { DEFAULT_VIDEO_RESOLUTION, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoResolution } from "../../lib/video";
 
@@ -59,6 +60,23 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
       return;
     }
     setFile(f);
+  };
+
+  // Pegar en Vídeo: una foto válida sustituye la anterior; varias o inválida avisan sin borrarla.
+  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!isVideo || stagingRef.current) return;
+    const images = imageFilesFromClipboard(event.clipboardData);
+    if (!images.length) return;
+    event.preventDefault();
+    setMessage("");
+    if (images.length > 1) {
+      setMessage("La portada admite una sola foto de referencia: pega una cada vez.");
+      return;
+    }
+    const invalid = validateImageFile(images[0]);
+    if (invalid) { setMessage(invalid); return; }
+    setFile(images[0]);
+    if (fileInput.current) fileInput.current.value = "";
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -130,6 +148,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
           aria-invalid={used > MAX_PROMPT_CHARS}
           aria-describedby="prompt-count"
           onChange={(e) => { setPrompt(e.target.value); setMessage(""); }}
+          onPaste={onPaste}
           placeholder={isVideo ? "Describe el vídeo que quieres generar..." : "Describe la imagen que quieres generar..."}
         />
         <span

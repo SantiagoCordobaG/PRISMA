@@ -13,7 +13,9 @@ Pulsa **Chat** en la cabecera de la portada para entrar sin generar. Si ya escri
 
 La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige **Vídeo** o **Imagen** en el cuadro inferior y abre **Opciones** para cambiar el formato o, en modo Vídeo, la duración y la resolución. Cada envío solicita una generación independiente.
 
-Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En modo **Vídeo**, abre **Opciones** en el chat para adjuntar fotos JPG, PNG o WebP. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. Puedes quitar una foto antes de generar. El formulario de la portada sigue admitiendo una foto; en modo **Imagen** solo se envía texto.
+Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En modo **Vídeo**, puedes seleccionar fotos JPG, PNG o WebP con el botón de adjuntar, o copiar una foto y pegarla en el campo del prompt (`Ctrl+V`, `⌘V` o **Pegar**). Si tu navegador solo pega la dirección o no reconoce la foto, usa el selector de archivos.
+
+En el chat, las fotos pegadas aparecen en **Opciones** y se pueden combinar con las elegidas por archivo, hasta diez en total. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. Puedes quitar una foto antes de generar. En la portada solo se admite una foto; en modo **Imagen** solo se envía texto.
 
 Al pulsar **Generar**, el navegador prepara las fotos como WebP y las sube por separado. El límite es de 20 MiB por original y 3 MiB por foto preparada. Si una foto no se puede preparar o subir, revisa el mensaje antes de intentarlo de nuevo. Si tenías el chat abierto antes de la actualización, recarga la página para adjuntar fotos.
 
