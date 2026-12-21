@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useChat } from "./ChatProvider";
-import { validateImageFile } from "./image-prep";
+import ReferenceList from "./ReferenceList";
+import { useReferenceAttachments } from "./use-reference-attachments";
 import { imageFilesFromClipboard } from "../../lib/clipboard-images";
-import { MAX_PROMPT_CHARS, promptLength } from "../../lib/generation-limits";
+import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import { DEFAULT_VIDEO_RESOLUTION, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoResolution } from "../../lib/video";
 
 type Props = {
@@ -24,7 +25,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
   const [ratio, setRatio] = useState("16:9");
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
-  const [file, setFile] = useState<File | null>(null);
+  const { files, add, remove, reset } = useReferenceAttachments();
   const [message, setMessage] = useState("");
   const [staging, setStaging] = useState(false);
   const mountedRef = useRef(true);
@@ -49,34 +50,26 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
     el.style.height = `${Math.min(el.scrollHeight, PROMPT_MAX_HEIGHT)}px`;
   }, [prompt]);
 
-  const onFile = (f: File | null) => {
+  const addFiles = (incoming: File[]): number => {
     setMessage("");
-    if (!f) { setFile(null); return; }
-    const invalid = validateImageFile(f);
-    if (invalid) {
-      setFile(null);
-      if (fileInput.current) fileInput.current.value = "";
-      setMessage(invalid);
-      return;
-    }
-    setFile(f);
+    const result = add(incoming);
+    if (result.invalid) setMessage(result.invalid);
+    else if (result.overLimit) setMessage(`Máximo ${MAX_VIDEO_REFERENCES} fotos: quita alguna para añadir más.`);
+    return result.added;
   };
 
-  // Pegar en Vídeo: una foto válida sustituye la anterior; varias o inválida avisan sin borrarla.
+  const onFiles = (list: FileList | null) => {
+    addFiles(list ? Array.from(list) : []);
+    if (fileInput.current) fileInput.current.value = "";
+  };
+
+  // Pegar en Vídeo: una o varias fotos reales se acumulan; el texto sigue nativo.
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (!isVideo || stagingRef.current) return;
     const images = imageFilesFromClipboard(event.clipboardData);
     if (!images.length) return;
     event.preventDefault();
-    setMessage("");
-    if (images.length > 1) {
-      setMessage("La portada admite una sola foto de referencia: pega una cada vez.");
-      return;
-    }
-    const invalid = validateImageFile(images[0]);
-    if (invalid) { setMessage(invalid); return; }
-    setFile(images[0]);
-    if (fileInput.current) fileInput.current.value = "";
+    addFiles(images);
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -102,13 +95,13 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
         ratio,
         duration,
         resolution,
-        files: isVideo && file ? [file] : [],
+        files: isVideo ? files.map((item) => item.file) : [],
       });
       // Una resolución tardía no navega desde un formulario ya desmontado.
       if (!mountedRef.current) return;
       if (outcome.kind === "dispatched") {
         setPrompt("");
-        setFile(null);
+        reset();
         if (fileInput.current) fileInput.current.value = "";
         // El primer envío abre /chat al despachar, sin esperar la respuesta del POST.
         if (pathname !== "/chat") router.push("/chat");
@@ -158,20 +151,20 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
           {used} / {MAX_PROMPT_CHARS}
         </span>
 
+        {isVideo && (
+          <div className="ref-space">
+            <ReferenceList files={files} disabled={staging} onRemove={(id) => { remove(id); setMessage(""); }} />
+          </div>
+        )}
+
         <div className="editor-toolbar">
           <div className="tb-left">
             {isVideo && (
               <>
-                <button type="button" className="icon-btn" aria-label="Adjuntar imagen de referencia" title="Imagen de referencia" disabled={staging} onClick={() => fileInput.current?.click()}>
+                <button type="button" className="icon-btn" aria-label="Adjuntar fotos de referencia" title="Fotos de referencia" disabled={staging} onClick={() => fileInput.current?.click()}>
                   <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
                 </button>
-                <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={staging} onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
-                {file && (
-                  <span className="ref-chip">
-                    <span>{file.name}</span>
-                    <button type="button" aria-label="Quitar imagen de referencia" disabled={staging} onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ""; }}>×</button>
-                  </span>
-                )}
+                <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden disabled={staging} onChange={(e) => onFiles(e.target.files)} />
               </>
             )}
 

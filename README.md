@@ -4,7 +4,7 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 | Modo | Modelo asignado en el servidor | Entradas |
 | --- | --- | --- |
-| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y, en el chat, hasta diez fotos de referencia |
+| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y hasta diez fotos de referencia |
 | Imagen | SOUL V2 | Texto |
 
 ## Crear en el chat
@@ -15,7 +15,7 @@ La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige 
 
 Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En modo **Vídeo**, puedes seleccionar fotos JPG, PNG o WebP con el botón de adjuntar, o copiar una foto y pegarla en el campo del prompt (`Ctrl+V`, `⌘V` o **Pegar**). Si tu navegador solo pega la dirección o no reconoce la foto, usa el selector de archivos.
 
-En el chat, las fotos pegadas aparecen en **Opciones** y se pueden combinar con las elegidas por archivo, hasta diez en total. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. Puedes quitar una foto antes de generar. En la portada solo se admite una foto; en modo **Imagen** solo se envía texto.
+Tanto en la portada como en el chat puedes combinar fotos pegadas y seleccionadas, hasta **diez en total**. Pegar más fotos las añade al final, sin sustituir las anteriores. En el chat, las miniaturas aparecen en **Opciones**. Puedes quitar cada foto antes de generar. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. En modo **Imagen** solo se envía texto.
 
 Al pulsar **Generar**, el navegador prepara las fotos como WebP y las sube por separado. El límite es de 20 MiB por original y 3 MiB por foto preparada. Si una foto no se puede preparar o subir, revisa el mensaje antes de intentarlo de nuevo. Si tenías el chat abierto antes de la actualización, recarga la página para adjuntar fotos.
 

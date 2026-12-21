@@ -973,3 +973,23 @@ body { margin: 0; }
   display: inline-flex; align-items: center; justify-content: center;
 }
 .ref-item button:focus-visible { outline: 2px solid var(--lime); outline-offset: 1px; }
+/* La lista de la portada ocupa su propio espacio, sin apretar la barra ni sumar hueco vacía. */
+.editor .ref-space { margin-top: 6px; }
+.editor .ref-space:empty { display: none; }
+
+/* R48 · portada estrecha sin desborde horizontal (cabecera y filtros) */
+@media (max-width: 560px) {
+  .topbar { padding: 0 12px; gap: 8px; }
+  .topbar-right { gap: 8px; }
+  .filters { width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .filter { min-width: 0; padding: 0 6px; }
+}
+@media (max-width: 360px) {
+  .topbar { padding: 0 8px; gap: 6px; }
+  .topbar-right { gap: 4px; }
+  .brand { gap: 6px; }
+  .brand-symbol { width: 26px; height: 26px; }
+  .topbar-right .history-link { font-size: 12.5px; }
+  .topbar-right .login { padding: 0 8px; font-size: 12.5px; }
+  .filter { font-size: 12.5px; }
+}

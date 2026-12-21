@@ -1,4 +1,22 @@
-# Software · PRISMA · v9 vigente · Pegar fotos de referencia
+# Software · PRISMA · v10 cerrada · Varias referencias desde portada
+
+Objetivo: permitir generar desde la portada en modo Vídeo con hasta diez fotos, igual que en el chat.
+
+**Alcance:** formulario de portada, selección y pegado de fotos y miniaturas. Se puede extraer la lógica de referencias del chat para que ambos formularios la compartan sin cambiar el comportamiento del chat. **Fuera de alcance:** rediseñar la portada, cambiar modelos, API, WebP, estados, precio, límite del prompt, sesión, dependencias, modo Imagen, lectura programática del portapapeles o despliegue.
+
+1. **R46.** Portada, modo Vídeo: aceptar hasta diez fotos reales JPG, PNG o WebP pegadas de una vez o en tandas, combinadas con el selector múltiple. Pegar otra añade al final, no sustituye a la anterior. Mantener orden, miniaturas y eliminación individual; al alcanzar diez, avisar sin perder el borrador. Validar antes de ocupar una plaza. El modo Imagen conserva pegado de texto y no envía referencias.
+2. **R47.** No subir ni generar al seleccionar o pegar. Al pulsar Generar, la portada envía la lista ordenada al proveedor compartido, que prepara WebP y despacha un único POST de generación tras las subidas. Mantener la navegación a `/chat`, la guarda de envío, el login y la conservación del borrador ante fallo previo. Sin indicador de subidas, porcentaje o tiempo estimado.
+3. **R48.** Reutilizar la validación, el límite compartido y la presentación de referencias existentes. Liberar URLs de miniaturas al quitar, limpiar y desmontar. Con diez fotos, el editor conserva foco, botones alcanzables y diseño sin recorte ni desbordamiento en 320/390/1440 px. Actualizar el README.
+
+### Aceptación ejecutable
+
+- **A10.1.** `npm test` → exit 0, `# fail 0`; `npm run build` en copia sin `.env*` → exit 0; `git diff --check` → sin salida.
+- **A10.2.** `PRISMA_TEST_BASE=http://127.0.0.1:3248 node /tmp/opencode/prisma-home-refs-20261221/browser.cjs` → `RESULTADO: OK`. En Chromium aislado, portada en modo Vídeo: pegado múltiple, pegados sucesivos, selector múltiple, fotos reales en orden, quitar/reponer y 11.ª rechazada; texto y modo Imagen no interceptados; diez subidas WebP en orden y un solo POST de generación simulado después del clic, navegación a `/chat`, sesión y borrador ante error, recepción de puntero a 320/390/1440 px. Cero POST antes de Generar. Si el atajo nativo no está disponible para lotes, usar eventos de pegado con archivos válidos en el harness.
+- **A10.3.** `PRISMA_TEST_BASE=http://127.0.0.1:3248 node /tmp/opencode/prisma-references-20261221/browser.cjs` → `RESULTADO: OK`, y GET locales de `/` y `/chat` → `200`.
+
+Archivos previstos: `app/components/GeneratorForm.tsx`, auxiliares compartidos de referencias, `app/chat/page.tsx` solo para reutilizar lo existente, `app/globals.css` si la lista de portada lo necesita, pruebas y `README.md`. Base `34532f8`. Riesgos: acumular pegados y selección no debe duplicar subidas ni perder fotos; el límite de diez no cambia en el servidor y la pestaña antigua mantiene el comportamiento hasta recargar el nuevo despliegue.
+
+# Software · PRISMA · v9 cerrada · Pegar fotos de referencia
 
 Objetivo: añadir fotos copiadas al portapapeles pegándolas en el prompt de Vídeo, sin cambiar el envío de las referencias.
 
