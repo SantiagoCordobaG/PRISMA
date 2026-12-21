@@ -128,40 +128,24 @@ test('clasifica timeout, red y respuesta inválida', async () => {
   assert.equal(JSON.parse(warnings[0]).class, 'invalid-response');
 });
 
-test('la etapa se distingue en subida y consulta', async () => {
-  mockFetch(() => new Response('x', { status: 500 }));
-  const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' });
-  const data = form();
-  data.set('mode', 'video');
-  data.set('duration', '5');
-  data.set('image', image);
-  idem += 1;
-  const request = new Request('https://prisma.test/api/generate', {
-    method: 'POST',
-    headers: {
-      cookie: cookie(),
-      origin: 'https://prisma.test',
-      'idempotency-key': `123e4567-e89b-42d3-a456-${String(idem).padStart(12, '0')}`,
-    },
-    body: data,
-  });
-  await POST(request);
-  assert.equal(JSON.parse(warnings[0]).stage, 'upload');
-
-  warnings = [];
-  const ticket = createTicket(ENV.PRISMA_PASSWORD, 'sid-poll', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'video');
-  const sessionCookie = cookie();
-  // El sid del ticket debe coincidir con el de la cookie para llegar a la consulta.
-  const { readSession } = await import('../lib/session.ts');
-  const sid = readSession(new Request('https://prisma.test/', { headers: { cookie: sessionCookie } }), ENV.PRISMA_PASSWORD)?.sid ?? '';
-  const signed = createTicket(ENV.PRISMA_PASSWORD, sid, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'video');
-  void ticket;
-  mockFetch(() => new Response('x', { status: 500 }));
-  const polled = await GET(new Request(`https://prisma.test/api/generate?ticket=${encodeURIComponent(signed)}`, {
-    headers: { cookie: sessionCookie },
-  }));
-  assert.equal(polled.status, 502);
-  assert.equal(JSON.parse(warnings[0]).stage, 'poll');
+test('la etapa se distingue en consulta', async () => {
+  let warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(String(args[0])); };
+  try {
+    const sessionCookie = cookie();
+    const { readSession } = await import('../lib/session.ts');
+    const sid = readSession(new Request('https://prisma.test/', { headers: { cookie: sessionCookie } }), ENV.PRISMA_PASSWORD)?.sid ?? '';
+    const signed = createTicket(ENV.PRISMA_PASSWORD, sid, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'video');
+    mockFetch(() => new Response('x', { status: 500 }));
+    const polled = await GET(new Request(`https://prisma.test/api/generate?ticket=${encodeURIComponent(signed)}`, {
+      headers: { cookie: sessionCookie },
+    }));
+    assert.equal(polled.status, 502);
+    assert.equal(JSON.parse(warnings[0]).stage, 'poll');
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 test('check-soul sin variables falla antes de cualquier red', async () => {

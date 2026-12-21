@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
+import { PrepError, SessionExpiredError, isRealWebp, prepareWebp, uploadReference } from "./image-prep";
 
 export type TurnKind = "video" | "image";
 export type TurnStatus = "sending" | "queued" | "in_progress" | "completed" | "failed" | "timeout" | "uncertain";
@@ -23,8 +25,16 @@ export type SubmitInput = {
   ratio: string;
   duration: string;
   resolution: string;
-  file: File | null;
+  files: File[];
 };
+
+// Resultado discriminado: cada formulario decide si limpia, conserva o pide login.
+export type SubmitOutcome =
+  | { kind: "dispatched" }
+  | { kind: "blocked"; message?: string }
+  | { kind: "invalid"; message: string }
+  | { kind: "failed"; message: string }
+  | { kind: "session"; message: string };
 
 export type ArchivedItem = { id: string; mode: string; prompt: string; status: string; createdAt?: string };
 
@@ -34,7 +44,7 @@ type ChatContextValue = {
   authenticated: boolean | null;
   sessionError: string;
   selected: ArchivedItem | null;
-  submit: (input: SubmitInput) => Promise<void>;
+  submit: (input: SubmitInput) => Promise<SubmitOutcome>;
   consult: (ticket: string) => void;
   openArchived: (item: ArchivedItem) => void;
   closeArchived: () => void;
@@ -237,10 +247,16 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
   );
 
   const submit = useCallback(
-    async (input: SubmitInput) => {
-      if (submittingRef.current) return;
+    async (input: SubmitInput): Promise<SubmitOutcome> => {
+      if (submittingRef.current) return { kind: "blocked" };
       const text = input.prompt.trim();
-      if (!text) return;
+      if (!text) return { kind: "invalid", message: "Escribe una idea para continuar." };
+      if (promptLength(input.prompt) > MAX_PROMPT_CHARS) {
+        return { kind: "invalid", message: `El texto supera ${MAX_PROMPT_CHARS} caracteres: acórtalo para generar.` };
+      }
+      if (input.mode === "video" && input.files.length > MAX_VIDEO_REFERENCES) {
+        return { kind: "invalid", message: `Máximo ${MAX_VIDEO_REFERENCES} fotos por generación.` };
+      }
       submittingRef.current = true;
       setSubmitting(true);
       setSessionError("");
@@ -262,74 +278,119 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
           createdAt: Date.now(),
         },
       ]);
-      const body = new FormData();
-      body.append("mode", kind);
-      body.append("prompt", text.slice(0, 600));
-      body.append("ratio", input.ratio);
-      if (kind === "video") {
-        body.append("duration", input.duration);
-        body.append("resolution", input.resolution);
-        if (input.file) body.append("image", input.file);
-      }
+      const release = () => {
+        // Una guarda obsoleta no libera el envío más nuevo.
+        if (submitSeq.current !== run) return;
+        submittingRef.current = false;
+        if (mounted.current) setSubmitting(false);
+      };
       const controller = new AbortController();
       aborts.current.set(id, controller);
       try {
-        const res = await fetch("/api/generate", {
+        const references: string[] = [];
+        const files = kind === "video" ? input.files : [];
+        // Una foto cada vez, en orden: sin diez conversiones en paralelo.
+        for (const file of files) {
+          if (!mounted.current || epoch.current !== runEpoch) {
+            aborts.current.delete(id);
+            release();
+            return { kind: "blocked" };
+          }
+          const blob = await prepareWebp(file, controller.signal);
+          if (!(await isRealWebp(blob))) throw new PrepError("La conversión no produjo WebP real.");
+          references.push(await uploadReference(blob, controller.signal));
+        }
+        if (!mounted.current || epoch.current !== runEpoch) {
+          aborts.current.delete(id);
+          release();
+          return { kind: "blocked" };
+        }
+        const body = new FormData();
+        body.append("mode", kind);
+        body.append("prompt", text);
+        body.append("ratio", input.ratio);
+        if (kind === "video") {
+          body.append("duration", input.duration);
+          body.append("resolution", input.resolution);
+          for (const reference of references) body.append("reference", reference);
+        }
+        const request = fetch("/api/generate", {
           method: "POST",
           headers: { "Idempotency-Key": uid() },
           body,
           signal: controller.signal,
         });
-        aborts.current.delete(id);
-        if (!mounted.current || epoch.current !== runEpoch) return;
-        if (res.status === 401) {
-          expire();
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        if (epoch.current !== runEpoch) return;
-        if (!res.ok) {
-          const base = typeof data.error === "string" ? data.error + " " : "";
-          patch(id, {
-            status: res.status >= 500 ? "uncertain" : "failed",
-            message: base + (res.status >= 500
-              ? "No se pudo confirmar el envío. Consulta el Historial antes de reenviar."
-              : "No se pudo iniciar la generación."),
-          });
-          if (res.status >= 500) window.dispatchEvent(new Event("prisma:history-refresh"));
-          return;
-        }
-        if (data.ticket) {
-          const initialState = data.status === "in_progress" ? "in_progress" : "queued";
-          patch(id, {
-            ticket: String(data.ticket),
-            status: initialState,
-            message: initialState === "in_progress" ? (kind === "video" ? "Generando vídeo" : "Generando imagen") : "En cola",
-          });
-          window.dispatchEvent(new Event("prisma:history-refresh"));
-          void poll(id, String(data.ticket), kind, Date.now(), 0, runEpoch);
-          return;
-        }
-        if (data.url) {
-          patch(id, { status: "completed", resultUrl: String(data.url), message: "Resultado listo." });
-          window.dispatchEvent(new Event("prisma:history-refresh"));
-          return;
-        }
-        patch(id, { status: "failed", message: "El servidor no devolvió un ticket de generación." });
+        // El POST facturable ya salió: se gestiona la respuesta sin bloquear al formulario.
+        void (async () => {
+          try {
+            const res = await request;
+            aborts.current.delete(id);
+            if (!mounted.current || epoch.current !== runEpoch) return;
+            if (res.status === 401) {
+              expire();
+              return;
+            }
+            const data = await res.json().catch(() => ({}));
+            if (epoch.current !== runEpoch) return;
+            if (!res.ok) {
+              const base = typeof data.error === "string" ? data.error + " " : "";
+              patch(id, {
+                status: res.status >= 500 ? "uncertain" : "failed",
+                message: base + (res.status >= 500
+                  ? "No se pudo confirmar el envío. Consulta el Historial antes de reenviar."
+                  : "No se pudo iniciar la generación."),
+              });
+              if (res.status >= 500) window.dispatchEvent(new Event("prisma:history-refresh"));
+              return;
+            }
+            if (data.ticket) {
+              const initialState = data.status === "in_progress" ? "in_progress" : "queued";
+              patch(id, {
+                ticket: String(data.ticket),
+                status: initialState,
+                message: initialState === "in_progress" ? (kind === "video" ? "Generando vídeo" : "Generando imagen") : "En cola",
+              });
+              window.dispatchEvent(new Event("prisma:history-refresh"));
+              void poll(id, String(data.ticket), kind, Date.now(), 0, runEpoch);
+              return;
+            }
+            if (data.url) {
+              patch(id, { status: "completed", resultUrl: String(data.url), message: "Resultado listo." });
+              window.dispatchEvent(new Event("prisma:history-refresh"));
+              return;
+            }
+            patch(id, { status: "failed", message: "El servidor no devolvió un ticket de generación." });
+          } catch (err) {
+            aborts.current.delete(id);
+            if (!mounted.current || epoch.current !== runEpoch) return;
+            if (err instanceof DOMException && err.name === "AbortError") return;
+            patch(id, {
+              status: "uncertain",
+              message: "No se pudo confirmar el envío por un problema de red. No se reintenta automáticamente: consulta el Historial antes de volver a generar.",
+            });
+          } finally {
+            release();
+          }
+        })();
+        return { kind: "dispatched" };
       } catch (err) {
         aborts.current.delete(id);
-        if (!mounted.current || epoch.current !== runEpoch) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        patch(id, {
-          status: "uncertain",
-          message: "No se pudo confirmar el envío por un problema de red. No se reintenta automáticamente: consulta el Historial antes de volver a generar.",
-        });
-      } finally {
-        // Un finally obsoleto no libera la guarda de un envío más nuevo.
-        if (submitSeq.current === run) {
-          submittingRef.current = false;
-          if (mounted.current) setSubmitting(false);
+        if (!mounted.current || epoch.current !== runEpoch) return { kind: "blocked" };
+        if (err instanceof DOMException && err.name === "AbortError") {
+          release();
+          return { kind: "blocked" };
         }
+        if (err instanceof SessionExpiredError) {
+          // Mismo cierre de sesión compartido que un 401 al generar; el borrador no se toca.
+          expire();
+          return { kind: "session", message: "La sesión ha caducado. Inicia sesión de nuevo: el borrador se conserva." };
+        }
+        const message = err instanceof PrepError
+          ? err.message
+          : "No se pudo preparar una foto de referencia. El borrador se conserva.";
+        patch(id, { status: "failed", message });
+        release();
+        return { kind: "failed", message };
       }
     },
     [expire, patch, poll]

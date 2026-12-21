@@ -2,22 +2,20 @@ import { getServerConfig } from '../../../lib/config.ts';
 import { error, isAllowedOrigin, json } from '../../../lib/http.ts';
 import {
   ProviderError,
-  createUploadUrl,
   getGenerationStatus,
   submitGeneration,
-  uploadImage,
   type GenerationInput,
 } from '../../../lib/higgsfield.ts';
 import { readSession } from '../../../lib/session.ts';
 import { createTicket, readTicket, remoteIdempotencyKey } from '../../../lib/ticket.ts';
 import {
   durationError,
-  hasValidImageSignature,
-  imageError,
   isUuid,
   promptError,
   ratioError,
 } from '../../../lib/validation.ts';
+import { MAX_VIDEO_REFERENCES, normalizePrompt } from '../../../lib/generation-limits.ts';
+import { readReference } from '../../../lib/references.ts';
 import { sha256 } from '../../../lib/crypto.ts';
 import { isVideoResolution, type VideoResolution } from '../../../lib/video.ts';
 import {
@@ -42,8 +40,9 @@ class UncertainSubmissionError extends Error {
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-// Presupuesto local (no promete límites de la nube): reserva 15 s + subida de
-// fotograma 20+20 s + envío 20 s + guardado con reintentos 3x15 s + lectura 15 s.
+// Presupuesto local (no promete límites de la nube): reserva 15 s + envío 20 s
+// + guardado con reintentos 3x15 s + lectura 15 s = 95 s; 160 s deja holgura de
+// despliegue. Las fotos se suben antes, en /api/references.
 export const maxDuration = 160;
 
 type CachedSubmission = { fingerprint: string; status: 'queued' | 'in_progress'; ticket: string; expiresAt: number };
@@ -207,6 +206,8 @@ export async function POST(request: Request): Promise<Response> {
   const prompt = form.get('prompt');
   const promptProblem = promptError(prompt);
   if (promptProblem) return error(promptProblem, 400);
+  // Un solo texto lógico para proveedor, historial e idempotencia.
+  const promptText = normalizePrompt(prompt as string);
 
   const ratio = form.get('ratio');
   const ratioProblem = ratioError(ratio);
@@ -231,29 +232,43 @@ export async function POST(request: Request): Promise<Response> {
     resolution = value;
   }
 
-  const image = form.get('image');
-  if (image !== null && mode !== 'video') return error('La imagen solo se admite en vídeo.', 400);
+  // El ingreso binario antiguo se retira: el cliente nuevo sube refs.
+  if (form.get('image') !== null) {
+    return error('El adjunto de imagen cambió de formato. Actualiza la página para volver a adjuntar la foto.', 400);
+  }
 
-  let imageBytes: Uint8Array | null = null;
-  let imageType = '';
-  if (image !== null) {
-    if (!(image instanceof File)) return error('La imagen no es válida.', 400);
-    const imageProblem = imageError(image);
-    if (imageProblem) return error(imageProblem, imageProblem.includes('3 MiB') ? 413 : 415);
-    imageBytes = new Uint8Array(await image.arrayBuffer());
-    if (imageBytes.length > 3 * 1024 * 1024) return error('La imagen supera los 3 MiB.', 413);
-    if (!(await hasValidImageSignature(image))) return error('El contenido de la imagen no es válido.', 415);
-    imageType = image.type;
+  const referenceValues = form.getAll('reference');
+  if (mode !== 'video' && referenceValues.length > 0) {
+    return error('Las referencias solo se admiten en vídeo.', 400);
+  }
+  if (referenceValues.length > MAX_VIDEO_REFERENCES) {
+    return error(`Puedes adjuntar como máximo ${MAX_VIDEO_REFERENCES} fotos.`, 400);
+  }
+  const referenceUrls: string[] = [];
+  const referenceDigests: string[] = [];
+  for (const value of referenceValues) {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      return error('La referencia de la foto no es válida.', 400);
+    }
+    const reference = readReference(config.config.password, value);
+    if (!reference || reference.sid !== session.sid) {
+      return error('La referencia de la foto no es válida o ha caducado. Vuelve a adjuntarla.', 403);
+    }
+    referenceUrls.push(reference.url);
+    referenceDigests.push(reference.digest);
   }
 
   const fingerprint = sha256(
     JSON.stringify({
       mode,
-      prompt: (prompt as string).trim(),
+      prompt: promptText,
       ratio,
       duration: duration ?? null,
       resolution: resolution ?? null,
-      image: imageBytes ? sha256(Buffer.from(imageBytes).toString('base64')) : null,
+      // Con una foto se conserva la huella histórica del fotograma; con varias,
+      // la lista ordenada de contenidos. Nunca URLs ni tokens.
+      image: referenceDigests.length === 1 ? referenceDigests[0] : null,
+      ...(referenceDigests.length > 1 ? { references: referenceDigests } : {}),
     }),
   );
   // La caché y la identidad remota se separan por sesión: otra sesión que
@@ -293,7 +308,7 @@ export async function POST(request: Request): Promise<Response> {
         idempotencyKey,
         fingerprint,
         mode: mode as HistoryMode,
-        prompt: (prompt as string).trim(),
+        prompt: promptText,
       });
     } catch {
       return { kind: 'response', response: error('No se pudo reservar la generación.', 503) };
@@ -346,19 +361,13 @@ export async function POST(request: Request): Promise<Response> {
     const reservedId = reservation.row.id;
 
     try {
-      let imageUrl: string | undefined;
-      if (imageBytes) {
-        const target = await createUploadUrl(config.config, imageType);
-        await uploadImage(target, imageBytes);
-        imageUrl = target.publicUrl;
-      }
       const input: GenerationInput = {
         mode,
-        prompt: (prompt as string).trim(),
+        prompt: promptText,
         ratio: ratio as string,
         duration,
         resolution,
-        imageUrl,
+        referenceUrls,
       };
       const result = await submitGeneration(
         config.config,

@@ -14,13 +14,13 @@ type Item = {
 };
 
 const ITEMS: Item[] = [
-  { id: "cine", cats: ["video", "publicidad"], img: "/assets/photos/cine.jpg", alt: "Coche deportivo bajo luces de neón en una calle lluviosa", title: "Cinematográfico", meta: "Vídeo · 16:9 · 5 s", duration: "0:12",
+  { id: "cine", cats: ["video", "publicidad"], img: "/assets/photos/cine.webp", alt: "Coche deportivo bajo luces de neón en una calle lluviosa", title: "Cinematográfico", meta: "Vídeo · 16:9 · 5 s", duration: "0:12",
     prompt: "Plano cinematográfico de un coche deportivo bajo luces de neón, calle lluviosa, reflejos rojos en el asfalto, cámara baja, grano de película." },
-  { id: "scifi", cats: ["video"], img: "/assets/photos/scifi.jpg", alt: "Astronauta con casco reflectante frente a un cielo azul", title: "Ciencia ficción", meta: "Vídeo · 16:9 · 5 s", duration: "0:10",
+  { id: "scifi", cats: ["video"], img: "/assets/photos/scifi.webp", alt: "Astronauta con casco reflectante frente a un cielo azul", title: "Ciencia ficción", meta: "Vídeo · 16:9 · 5 s", duration: "0:10",
     prompt: "Astronauta con casco reflectante frente a un cielo azul, luz solar lateral, retrato heroico, tonos fríos, detalle fotográfico." },
-  { id: "anime", cats: ["video", "animacion"], img: "/assets/photos/anime.jpg", alt: "Chica de anime con auriculares mirando el atardecer", title: "Animación anime", meta: "Vídeo · 16:9 · 5 s", duration: "0:08",
+  { id: "anime", cats: ["video", "animacion"], img: "/assets/photos/anime.webp", alt: "Chica de anime con auriculares mirando el atardecer", title: "Animación anime", meta: "Vídeo · 16:9 · 5 s", duration: "0:08",
     prompt: "Chica de anime con auriculares mirando un atardecer sobre la ciudad, cielo rosa y naranja, estilo cel shading, plano medio." },
-  { id: "producto", cats: ["video", "publicidad"], img: "/assets/photos/producto.jpg", alt: "Auriculares negros apoyados sobre una roca oscura", title: "Producto en estudio", meta: "Vídeo · 16:9 · 5 s", duration: "0:09",
+  { id: "producto", cats: ["video", "publicidad"], img: "/assets/photos/producto.webp", alt: "Auriculares negros apoyados sobre una roca oscura", title: "Producto en estudio", meta: "Vídeo · 16:9 · 5 s", duration: "0:09",
     prompt: "Auriculares negros apoyados sobre una roca oscura, fondo negro degradado, luz de contorno suave, macro de producto, ultra detalle." }
 ];
 

@@ -47,7 +47,8 @@ export type GenerationInput = {
   ratio: string;
   duration?: number;
   resolution?: VideoResolution;
-  imageUrl?: string;
+  /** URLs ya validadas por la API de referencias, en orden de selección. */
+  referenceUrls?: string[];
 };
 
 function authHeader(config: ServerConfig): string {
@@ -102,7 +103,9 @@ export function statusUrlFor(requestId: string): string {
 
 export function endpointFor(input: GenerationInput): string {
   if (input.mode === 'image') return `${HF_API_BASE}/higgsfield-ai/soul/v2/standard`;
-  if (input.imageUrl) return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
+  const references = input.referenceUrls?.length ?? 0;
+  if (references > 1) return `${HF_API_BASE}/alibaba/wan-3.0/reference-to-video`;
+  if (references === 1) return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
   return `${HF_API_BASE}/alibaba/wan-3.0/text-to-video`;
 }
 
@@ -114,7 +117,9 @@ export function bodyFor(input: GenerationInput): Record<string, unknown> {
   if (input.duration !== undefined) body.duration = input.duration;
   // Solo vídeo; si el cliente antiguo no lo envía, se conserva el payload anterior.
   if (input.resolution !== undefined) body.resolution = input.resolution;
-  if (input.imageUrl) body.image_url = input.imageUrl;
+  const references = input.referenceUrls ?? [];
+  if (references.length === 1) body.image_url = references[0];
+  if (references.length > 1) body.image_urls = references;
   return body;
 }
 

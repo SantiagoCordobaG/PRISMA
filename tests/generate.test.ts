@@ -1,9 +1,11 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { GET, POST } from '../app/api/generate/route.ts';
-import { SESSION_COOKIE, createSession } from '../lib/session.ts';
+import { SESSION_COOKIE, createSession, readSession } from '../lib/session.ts';
 import { createTicket } from '../lib/ticket.ts';
-import { fakeFetch, resetSupabaseFake } from './helpers/supabase-fake.ts';
+import { contentDigest, createReference } from '../lib/references.ts';
+import { sha256 } from '../lib/crypto.ts';
+import { fakeFetch, fakeRows, resetSupabaseFake } from './helpers/supabase-fake.ts';
 
 const ENV = {
   PRISMA_PASSWORD: 'prisma-test-password',
@@ -99,7 +101,7 @@ test('valida modo, prompt, relación, duración, idempotencia e imagen', async (
   const cases: Array<[FormData, { idem?: string } | undefined, number]> = [
     [form({ ...VIDEO, mode: 'audio' }), undefined, 400],
     [form({ ...VIDEO, prompt: '   ' }), undefined, 400],
-    [form({ ...VIDEO, prompt: 'x'.repeat(601) }), undefined, 400],
+    [form({ ...VIDEO, prompt: 'x'.repeat(2001) }), undefined, 400],
     [form({ ...VIDEO, ratio: '21:9' }), undefined, 400],
     [form({ ...VIDEO, duration: '7' }), undefined, 400],
     [form({ mode: 'image', prompt: 'x', ratio: '1:1', duration: '5' }), undefined, 200],
@@ -112,15 +114,18 @@ test('valida modo, prompt, relación, duración, idempotencia e imagen', async (
   }
 });
 
-test('rechaza imágenes por tamaño, tipo y firma real', async () => {
+test('retira el ingreso binario image con un aviso accionable', async () => {
   mockFetch(submitOk);
   const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  const big = new File([new Uint8Array(3 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
-  assert.equal((await POST(post(form(VIDEO, big)))).status, 413);
-  const wrongType = new File([new Uint8Array(png)], 'a.gif', { type: 'image/gif' });
-  assert.equal((await POST(post(form(VIDEO, wrongType)))).status, 415);
-  const fake = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'fake.png', { type: 'image/png' });
-  assert.equal((await POST(post(form(VIDEO, fake)))).status, 415);
+  for (const image of [
+    new File([new Uint8Array(png)], 'a.png', { type: 'image/png' }),
+    new File([new Uint8Array(3 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' }),
+  ]) {
+    const response = await POST(post(form(VIDEO, image)));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /actualiza la página/i);
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('texto a vídeo usa el endpoint fijo, la Idempotency-Key y sin redirects', async () => {
@@ -150,42 +155,25 @@ test('imagen usa SOUL V2 sin duración ni adjunto', async () => {
   assert.deepEqual(body, { prompt: 'Un jarrón', aspect_ratio: '4:3' });
 });
 
-test('fotograma: subida presignada sin credenciales y luego image-to-video', async () => {
-  mockFetch((url) => {
-    if (url === 'https://api.higgsfield.ai/files/generate-upload-url') {
-      return ok({
-        upload_url: 'https://storage.example.com/put/1',
-        public_url: 'https://cdn.example.com/input.png',
-        upload_headers: { 'Content-Type': 'image/png', 'x-amz-tagging': 'retention=temporary' },
-      });
-    }
-    if (url === 'https://storage.example.com/put/1') return new Response(null, { status: 200 });
-    return submitOk();
-  });
-  const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' });
-  const response = await POST(post(form({ ...VIDEO, resolution: '480p' }, image)));
+test('una referencia válida usa image-to-video con image_url', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const reference = createReference(
+    ENV.PRISMA_PASSWORD,
+    sessionSid(cookie),
+    'https://cdn.example.com/input.webp',
+    contentDigest(new Uint8Array([1, 2, 3])),
+  );
+  const data = form({ ...VIDEO, resolution: '480p' });
+  data.append('reference', reference);
+  const response = await POST(post(data, { cookie }));
   assert.equal(response.status, 200);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[1].url, 'https://storage.example.com/put/1');
-  assert.equal(calls[1].init.method, 'PUT');
-  const putHeaders = calls[1].init.headers as Record<string, string>;
-  assert.deepEqual(putHeaders, { 'Content-Type': 'image/png', 'x-amz-tagging': 'retention=temporary' });
-  assert.equal(calls[2].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
-  const i2vBody = JSON.parse(String(calls[2].init.body));
-  assert.equal(i2vBody.image_url, 'https://cdn.example.com/input.png');
-  assert.equal(i2vBody.resolution, '480p');
-});
-
-test('rechaza upload_headers con credenciales', async () => {
-  mockFetch(() => ok({
-    upload_url: 'https://storage.example.com/put/1',
-    public_url: 'https://cdn.example.com/input.png',
-    upload_headers: { Authorization: 'Bearer leak' },
-  }));
-  const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' });
-  const response = await POST(post(form(VIDEO, image)));
-  assert.equal(response.status, 502);
-  assert.equal(calls.some((call) => call.url === 'https://storage.example.com/put/1'), false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
+  const body = JSON.parse(String(calls[0].init.body));
+  assert.equal(body.image_url, 'https://cdn.example.com/input.webp');
+  assert.equal(body.image_urls, undefined);
+  assert.equal(body.resolution, '480p');
 });
 
 test('idempotencia: misma cookie, clave y cuerpo no reenvía; otro cuerpo responde 422', async () => {
@@ -367,5 +355,130 @@ test('misma cookie y UUID con otra resolución responde 422 sin reenviar', async
   assert.equal(first.status, 200);
   const second = await POST(post(form({ ...VIDEO, resolution: '1080p' }), { cookie, idem }));
   assert.equal(second.status, 422);
+  assert.equal(calls.length, 1);
+});
+
+function sessionSid(cookie = cookieFor()): string {
+  return readSession(
+    new Request('https://prisma.test/', { headers: { cookie } }),
+    ENV.PRISMA_PASSWORD,
+  )?.sid ?? '';
+}
+
+function withReferences(tokens: string[], fields: Record<string, string> = VIDEO): FormData {
+  const data = form(fields);
+  for (const token of tokens) data.append('reference', token);
+  return data;
+}
+
+test('2.000 caracteres llegan íntegros al proveedor y a la reserva; 2.001 se rechazan', async () => {
+  mockFetch(submitOk);
+  const prompt = `${'a'.repeat(1999)}z`;
+  const response = await POST(post(form({ ...VIDEO, prompt })));
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(String(calls[0].init.body)).prompt, prompt);
+  assert.equal(fakeRows()[0].prompt, prompt);
+
+  const tooLong = await POST(post(form({ ...VIDEO, prompt: `${prompt}a` })));
+  assert.equal(tooLong.status, 400);
+  assert.equal(calls.length, 1);
+});
+
+test('0/1/10 referencias eligen la ruta Wan fija; 11 se rechaza', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const digest = contentDigest(new Uint8Array([9]));
+  const refs = Array.from({ length: 10 }, (_, index) =>
+    createReference(ENV.PRISMA_PASSWORD, sessionSid(cookie), `https://cdn.example.com/${index}.webp`, digest),
+  );
+  assert.equal((await POST(post(form(VIDEO), { cookie }))).status, 200);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/text-to-video');
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)).image_urls, undefined);
+  assert.equal((await POST(post(withReferences(refs.slice(0, 1)), { cookie }))).status, 200);
+  assert.equal(calls[1].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
+  assert.deepEqual(JSON.parse(String(calls[1].init.body)).image_urls, undefined);
+  assert.equal((await POST(post(withReferences(refs), { cookie }))).status, 200);
+  assert.equal(calls[2].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/reference-to-video');
+  assert.deepEqual(
+    JSON.parse(String(calls[2].init.body)).image_urls,
+    refs.map((_, index) => `https://cdn.example.com/${index}.webp`),
+  );
+  assert.equal((await POST(post(withReferences([...refs, refs[0]]), { cookie }))).status, 400);
+  assert.equal(calls.length, 3);
+});
+
+test('rechaza referencias vacías, no textuales, vencidas, alteradas o de otra sesión', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const valid = createReference(ENV.PRISMA_PASSWORD, sid, 'https://cdn.example.com/a.webp', contentDigest(new Uint8Array([1])));
+  const cases: Array<FormData | undefined> = [
+    withReferences(['']),
+    withReferences([valid], { mode: 'image', prompt: 'x', ratio: '1:1' }),
+    withReferences([createReference(ENV.PRISMA_PASSWORD, 'otra', 'https://cdn.example.com/a.webp', contentDigest(new Uint8Array([1])))]),
+    withReferences([createReference(ENV.PRISMA_PASSWORD, sid, 'https://cdn.example.com/a.webp', contentDigest(new Uint8Array([1])), 0)]),
+    withReferences([`${valid.slice(0, -1)}${valid.endsWith('A') ? 'B' : 'A'}`]),
+  ];
+  for (const data of cases) {
+    assert.ok(data);
+    const response = await POST(post(data, { cookie }));
+    assert.ok([400, 403].includes(response.status), `estado ${response.status}`);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('idempotencia por contenido: mismas fotos con nuevas URLs no duplican; otro orden responde 422', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const idem = nextIdem();
+  const one = createReference(ENV.PRISMA_PASSWORD, sid, 'https://cdn.example.com/a.webp', contentDigest(new Uint8Array([1])));
+  const again = createReference(ENV.PRISMA_PASSWORD, sid, 'https://cdn.example.com/a-nueva.webp', contentDigest(new Uint8Array([1])));
+  const two = createReference(ENV.PRISMA_PASSWORD, sid, 'https://cdn.example.com/b.webp', contentDigest(new Uint8Array([2])));
+
+  const first = await POST(post(withReferences([one]), { cookie, idem }));
+  assert.equal(first.status, 200);
+  const repeated = await POST(post(withReferences([again]), { cookie, idem }));
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await repeated.json(), await first.json());
+  assert.equal(calls.length, 1);
+  assert.equal(fakeRows().length, 1);
+
+  const reordered = await POST(post(withReferences([two, one]), { cookie, idem }));
+  assert.equal(reordered.status, 422);
+  assert.equal(calls.length, 1);
+});
+
+test('con una foto la huella conserva el formato histórico del fotograma', async () => {
+  mockFetch(submitOk);
+  const bytes = new Uint8Array([7, 7, 7]);
+  const cookie = cookieFor();
+  const reference = createReference(ENV.PRISMA_PASSWORD, sessionSid(cookie), 'https://cdn.example.com/a.webp', contentDigest(bytes));
+  assert.equal((await POST(post(withReferences([reference]), { cookie }))).status, 200);
+  const expected = sha256(JSON.stringify({
+    mode: 'video',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    image: contentDigest(bytes),
+  }));
+  assert.equal(fakeRows()[0].fingerprint, expected);
+});
+
+test('un prompt de 2.000 puntos con saltos LF llega íntegro pese al CRLF del multipart', async () => {
+  mockFetch(submitOk);
+  const prompt = `${'a'.repeat(998)}\n😀${'b'.repeat(1000)}`;
+  assert.equal([...prompt].length, 2000);
+  assert.ok(prompt.includes('\n'));
+
+  const response = await POST(post(form({ ...VIDEO, prompt })));
+  assert.equal(response.status, 200);
+  const sent = JSON.parse(String(calls[0].init.body)).prompt;
+  assert.equal(sent, prompt);
+  assert.equal(fakeRows()[0].prompt, prompt);
+
+  const tooLong = await POST(post(form({ ...VIDEO, prompt: `${prompt}z` })));
+  assert.equal(tooLong.status, 400);
   assert.equal(calls.length, 1);
 });

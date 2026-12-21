@@ -4,7 +4,7 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 | Modo | Modelo asignado en el servidor | Entradas |
 | --- | --- | --- |
-| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y, opcionalmente, una imagen inicial JPEG, PNG o WebP de hasta 3 MiB |
+| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y, en el chat, hasta diez fotos de referencia |
 | Imagen | SOUL V2 | Texto |
 
 ## Crear en el chat
@@ -12,6 +12,10 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 Pulsa **Chat** en la cabecera de la portada para entrar sin generar. Si ya escribiste tu primera idea en la portada, con la sesión iniciada también puedes pulsar **Generar**: `/chat` se abre con tu mensaje y el estado de la solicitud.
 
 La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige **Vídeo** o **Imagen** en el cuadro inferior y abre **Opciones** para cambiar el formato o, en modo Vídeo, la duración y la resolución. Cada envío solicita una generación independiente.
+
+Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En modo **Vídeo**, abre **Opciones** en el chat para adjuntar fotos JPG, PNG o WebP. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. Puedes quitar una foto antes de generar. El formulario de la portada sigue admitiendo una foto; en modo **Imagen** solo se envía texto.
+
+Al pulsar **Generar**, el navegador prepara las fotos como WebP y las sube por separado. El límite es de 20 MiB por original y 3 MiB por foto preparada. Si una foto no se puede preparar o subir, revisa el mensaje antes de intentarlo de nuevo. Si tenías el chat abierto antes de la actualización, recarga la página para adjuntar fotos.
 
 La conversación actual se conserva en la pestaña. Después de recargar, abre el **Historial** para recuperar las generaciones registradas.
 
@@ -45,9 +49,9 @@ Usar Node.js 22 y npm. En una copia nueva, instalar desde el archivo de bloqueo 
 | `CRON_SECRET` | Secreto aleatorio de al menos 32 caracteres, exclusivo de esta tarea. El mismo valor debe configurarse en Vault. No usar la contraseña de PRISMA. |
 | `HISTORY_RESULT_HOSTS` (opcional) | Sustituye los dominios permitidos por defecto (`higgsfield.ai` y sus subdominios) por una lista de hosts exactos separados por comas. Añade solo CDNs confirmados por Higgsfield, sin protocolo, puerto ni ruta. |
 
-Con credenciales reales, pulsar **Generar** envía el texto y, si corresponde, el fotograma al proveedor. Puede consumir saldo. El historial registra el texto, no el fotograma de entrada. Para probar sin gastar usa `npm test`. No conectes una instancia de pruebas a la base de datos de producción.
+Con credenciales reales, pulsar **Generar** envía el texto y, si corresponde, las referencias al proveedor. Las fotos se suben a Higgsfield antes de solicitar la generación; el historial registra el texto, no las fotos de entrada. Generar puede consumir saldo. Para probar sin gastar usa `npm test`. No conectes una instancia de pruebas a la base de datos de producción.
 
-En vídeo se selecciona 720p inicialmente. La interfaz muestra una estimación en USD basada en la [tarifa estándar de Wan 3.0](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground), sin consultar al proveedor. El coste final lo determina Higgsfield. En modo Imagen no se elige resolución.
+En vídeo se selecciona 720p inicialmente. La interfaz muestra una estimación en USD basada en la tarifa estándar de Wan 3.0 [para texto](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground) y [para referencias sin vídeo de entrada](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Freference-to-video/playground), sin consultar al proveedor. El coste final lo determina Higgsfield. En modo Imagen no se elige resolución.
 
 ## Verificación
 

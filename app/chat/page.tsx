@@ -7,6 +7,8 @@ import History from "../components/History";
 import LoginDialog from "../components/LoginDialog";
 import RefineFrame from "../components/RefineFrame";
 import { useChat } from "../components/ChatProvider";
+import { validateImageFile } from "../components/image-prep";
+import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import {
   DEFAULT_VIDEO_RESOLUTION,
   VIDEO_RESOLUTIONS,
@@ -17,7 +19,8 @@ import {
 } from "../../lib/video";
 import "./chat.css";
 
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const PROMPT_MAX_HEIGHT = 140;
+type Attachment = { id: string; file: File; url: string };
 const ARCHIVE_STATUS: Record<string, string> = {
   submitting: "Enviando",
   queued: "En cola",
@@ -40,11 +43,18 @@ export default function ChatPage() {
   const [ratio, setRatio] = useState("16:9");
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<Attachment[]>([]);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [message, setMessage] = useState("");
+  const [staging, setStaging] = useState(false);
+  const mountedRef = useRef(true);
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const filesRef = useRef<Attachment[]>([]);
+  filesRef.current = files;
+  const stagingRef = useRef(false);
+  stagingRef.current = staging;
   const threadRef = useRef<HTMLDivElement>(null);
   const pinToBottom = useRef(true);
   const wasAtEnd = useRef(true);
@@ -143,41 +153,93 @@ export default function ChatPage() {
     if (result.ok) router.push("/");
   };
 
-  const onFile = (f: File | null) => {
-    setMessage("");
-    if (!f) { setFile(null); return; }
-    if (!IMAGE_TYPES.includes(f.type)) {
-      setFile(null);
-      if (fileInput.current) fileInput.current.value = "";
-      setMessage("La referencia debe ser JPG, PNG o WebP.");
-      return;
-    }
-    if (f.size > 3 * 1024 * 1024) {
-      setFile(null);
-      if (fileInput.current) fileInput.current.value = "";
-      setMessage("La referencia supera 3 MiB.");
-      return;
-    }
-    setFile(f);
+  // El prompt crece acotado y luego hace scroll: nunca tapa Generar.
+  useEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, PROMPT_MAX_HEIGHT)}px`;
+  }, [prompt]);
+
+  // Sin fugas: las miniaturas se revocan al desmontar.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const item of filesRef.current) URL.revokeObjectURL(item.url);
+    };
+  }, []);
+
+  const resetAttachments = () => {
+    for (const item of files) URL.revokeObjectURL(item.url);
+    setFiles([]);
+    if (fileInput.current) fileInput.current.value = "";
   };
 
-  const send = (event: React.FormEvent) => {
+  const removeAttachment = (id: string) => {
+    // Revocación en el evento, nunca dentro del actualizador de estado.
+    const target = files.find((item) => item.id === id);
+    if (target) URL.revokeObjectURL(target.url);
+    setFiles((prev) => prev.filter((item) => item.id !== id));
+    setMessage("");
+  };
+
+  const onFiles = (list: FileList | null) => {
+    setMessage("");
+    if (!list?.length) return;
+    const incoming = Array.from(list);
+    const room = Math.max(0, MAX_VIDEO_REFERENCES - files.length);
+    const accepted = incoming.slice(0, room);
+    const added: Attachment[] = [];
+    for (const f of accepted) {
+      const invalid = validateImageFile(f);
+      if (invalid) { setMessage(invalid); continue; }
+      added.push({ id: `${f.name}-${f.size}-${crypto.randomUUID?.() ?? Math.random().toString(16)}`, file: f, url: URL.createObjectURL(f) });
+    }
+    if (incoming.length > accepted.length) {
+      setMessage(`Máximo ${MAX_VIDEO_REFERENCES} fotos: quita alguna para añadir más.`);
+    }
+    if (added.length) setFiles((prev) => [...prev, ...added]);
+    if (fileInput.current) fileInput.current.value = "";
+  };
+
+  const send = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting) return; // guarda compartida con Home
+    if (submitting || stagingRef.current) return; // guarda compartida con Home
     setMessage("");
     const text = prompt.trim();
     if (!text) { setMessage("Escribe una idea para continuar."); return; }
+    if (promptLength(prompt) > MAX_PROMPT_CHARS) {
+      setMessage(`El texto supera ${MAX_PROMPT_CHARS} caracteres: acórtalo para generar.`);
+      return;
+    }
     if (!authenticated) {
       setLoginOpen(true);
       setMessage("Inicia sesión para generar. Tu idea se conserva.");
       return;
     }
     wasAtEnd.current = true;
-    void submit({ mode, prompt: text, ratio, duration, resolution, file });
-    closeArchived();
-    setPrompt("");
-    setFile(null);
-    if (fileInput.current) fileInput.current.value = "";
+    setStaging(true);
+    try {
+      // En Imagen no se adjunta nada, aunque queden fotos en el borrador de Vídeo.
+      const outcome = await submit({
+        mode, prompt: text, ratio, duration, resolution,
+        files: isVideo ? files.map((item) => item.file) : [],
+      });
+      if (!mountedRef.current) return;
+      if (outcome.kind === "dispatched") {
+        closeArchived();
+        setPrompt("");
+        resetAttachments();
+      } else if (outcome.kind === "session") {
+        setLoginOpen(true);
+        setMessage(outcome.message);
+      } else if (outcome.kind !== "blocked") {
+        setMessage(outcome.message);
+      }
+    } finally {
+      if (mountedRef.current) setStaging(false);
+    }
   };
 
   const archiveCompleted = selected?.status === "completed";
@@ -315,23 +377,32 @@ export default function ChatPage() {
             <div className="chat-composer-panel">
               <label className="sr-only" htmlFor="chat-prompt">Describe lo que quieres generar</label>
               <textarea
+                ref={promptRef}
                 id="chat-prompt"
                 rows={1}
-                maxLength={600}
                 value={prompt}
+                disabled={staging}
+                aria-invalid={promptLength(prompt) > MAX_PROMPT_CHARS}
+                aria-describedby="chat-prompt-count"
                 onChange={(e) => { setPrompt(e.target.value); setMessage(""); }}
                 placeholder={isVideo ? "Describe el vídeo que quieres generar…" : "Describe la imagen que quieres generar…"}
               />
-              {isVideo && (
-                <div className="chat-composer-meta">
+              <div className="chat-composer-meta">
+                <span
+                  id="chat-prompt-count"
+                  className={"char-count" + (promptLength(prompt) > MAX_PROMPT_CHARS ? " is-over" : "")}
+                >
+                  {promptLength(prompt)} / {MAX_PROMPT_CHARS}
+                </span>
+                {isVideo && (
                   <span className="cost">Coste estimado: {formatUsd(estimateVideoCostUsd(resolution, Number(duration)))}</span>
-                </div>
-              )}
+                )}
+              </div>
               <div className="chat-composer-actions">
                 <div className="mode-toggle chat-mode" role="group" aria-label="Tipo de contenido">
                   <label className="chat-mode-select">
                     <span className="sr-only">Tipo de contenido</span>
-                    <select value={mode} onChange={(e) => setMode(e.target.value === "image" ? "image" : "video")}>
+                    <select value={mode} disabled={staging} onChange={(e) => setMode(e.target.value === "image" ? "image" : "video")}>
                       <option value="video">Vídeo</option>
                       <option value="image">Imagen</option>
                     </select>
@@ -356,21 +427,26 @@ export default function ChatPage() {
                 <div className="chat-composer-toolbar" id="chat-options">
                   {isVideo && (
                     <>
-                      <button type="button" className="icon-btn" aria-label="Adjuntar imagen de referencia" title="Imagen de referencia" onClick={() => fileInput.current?.click()}>
+                      <button type="button" className="icon-btn" aria-label="Adjuntar fotos de referencia" title="Fotos de referencia" disabled={staging} onClick={() => fileInput.current?.click()}>
                         <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
                       </button>
-                      <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
-                      {file && (
-                        <span className="ref-chip">
-                          <span>{file.name}</span>
-                          <button type="button" aria-label="Quitar imagen de referencia" onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ""; }}>×</button>
-                        </span>
+                      <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden disabled={staging} onChange={(e) => onFiles(e.target.files)} />
+                      {files.length > 0 && (
+                        <ol className="ref-list" aria-label={`Fotos de referencia seleccionadas (máximo ${MAX_VIDEO_REFERENCES})`}>
+                          {files.map((item, index) => (
+                            <li className="ref-item" key={item.id}>
+                              <img src={item.url} alt={`Referencia ${index + 1}`} />
+                              <span className="ref-index" aria-hidden="true">{index + 1}</span>
+                              <button type="button" aria-label={`Quitar foto ${index + 1}`} disabled={staging} onClick={() => removeAttachment(item.id)}>×</button>
+                            </li>
+                          ))}
+                        </ol>
                       )}
                     </>
                   )}
                   <label className="select">
                     <span className="sr-only">Formato</span>
-                    <select value={ratio} onChange={(e) => setRatio(e.target.value)}>
+                    <select value={ratio} disabled={staging} onChange={(e) => setRatio(e.target.value)}>
                       <option>16:9</option>
                       <option>9:16</option>
                       <option>1:1</option>
@@ -381,7 +457,7 @@ export default function ChatPage() {
                   {isVideo && (
                     <label className="select">
                       <span className="sr-only">Duración</span>
-                      <select value={duration} onChange={(e) => setDuration(e.target.value)}>
+                      <select value={duration} disabled={staging} onChange={(e) => setDuration(e.target.value)}>
                         <option value="5">5 s</option>
                         <option value="10">10 s</option>
                       </select>
@@ -391,7 +467,7 @@ export default function ChatPage() {
                   {isVideo && (
                     <label className="select">
                       <span className="sr-only">Resolución</span>
-                      <select value={resolution} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
+                      <select value={resolution} disabled={staging} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
                         {VIDEO_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
                       </select>
                       <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
