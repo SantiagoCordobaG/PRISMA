@@ -1,3 +1,23 @@
+# Software · PRISMA · v11 cerrada · Duraciones de 15 y 30 s
+
+Objetivo: permitir generar vídeos Wan 3.0 de 15 y 30 segundos además de 5 y 10, manteniendo intacto el resto del producto.
+
+**Alcance:** validación de duración en API y módulo compartido, opciones de duración en portada y `/chat`, pruebas y documentación (`README.md`, `PRODUCT.md`). **Fuera de alcance:** 45 y 60 s (Wan 3.0 admite 2–30 s; Happy Wan Prime 2–45 s; ningún modelo de Higgsfield documenta 60 s), cambio de modelo/endpoint, fusión de clips, resolución, tarifas, referencias, sesión, historial/Supabase, dependencias, despliegue, commit/push y generaciones reales de pago.
+
+1. **R49.** La API de generación acepta duración de vídeo 5, 10, 15 o 30 (entero o cadena entera). Rechaza con 400 cualquier otro valor, incluidos 45 y 60, sin llamar al proveedor; mensaje accionable: «La duración debe ser 5, 10, 15 o 30 segundos.». Conserva 5 y 10 por compatibilidad. El entero elegido viaja en `duration` al endpoint Wan 3.0 de siempre; duración forma parte de la huella de idempotencia (cambiar duración con la misma Idempotency-Key → 422 sin reenviar).
+2. **R50.** Portada y `/chat`, modo Vídeo: selector de duración con opciones 5 s, 10 s, 15 s y 30 s, en ese orden, valor inicial 5 s. En modo Imagen sigue oculto y fuera del envío. La estimación de coste acompaña a la duración elegida (720p: 5 s → 0,38 USD; 10 s → 0,75 USD; 15 s → 1,13 USD; 30 s → 2,25 USD). Sin cambios de maquetación ni desborde a 320/390/1440 px. Compartir la lista de duraciones desde `lib/video.ts` para evitar que API y UI diverjan.
+3. **R51.** Actualizar `README.md` y `PRODUCT.md`: duraciones ofrecidas 5, 10, 15 y 30 s. Indicar que Wan 3.0 documenta 2–30 s y que 45/60 no se ofrecen porque exceden el máximo del proveedor. No cambiar el resto de la documentación ni la arquitectura.
+4. **R52.** Pruebas nuevas o extendidas en `tests/generate.test.ts`: 15 y 30 son aceptadas (200) y llegan al proveedor como número (`duration: 15` / `30`); 5 y 10 siguen aceptadas; 45, 60 y 7 se rechazan con 400 sin llamar al proveedor; cambiar solo la duración con la misma Idempotency-Key responde 422 y no duplica llamada.
+
+### Aceptación ejecutable
+
+- **A11.1.** `npm test` → exit 0, `# fail 0`; los casos de R52 aparecen y pasan. `git diff --check` → sin salida.
+- **A11.2.** En copia aislada sin `.env*`: `npm run build` → exit 0, compila `/`, `/chat` y `/api/generate`.
+- **A11.3.** `PRISMA_TEST_BASE=http://127.0.0.1:3252 node /tmp/opencode/prisma-durations-20261221/browser.cjs` → `RESULTADO: OK`. Chromium aislado sobre build local con API interceptada: en `/` y `/chat`, modo Vídeo, el selector ofrece exactamente `5 s`, `10 s`, `15 s`, `30 s` con inicial `5 s`; elegir 15 s y 30 s actualiza el coste a `1,13 USD` y `2,25 USD`; un envío simulado con 30 s llega al POST con `duration=30` y con 15 s con `duration=15`; en modo Imagen no se envía duración; sin desborde horizontal ni inalcanzabilidad de controles a 320, 390 y 1440 px; cero POST reales.
+- **A11.4.** `git status --short` y `git diff --stat` → solo archivos previstos y notas `.ai/`; sin dependencias, backups ni artefactos.
+
+Archivos previstos: `lib/video.ts`, `lib/validation.ts`, `app/components/GeneratorForm.tsx`, `app/chat/page.tsx`, `tests/generate.test.ts`, `README.md`, `PRODUCT.md`, `.ai/`. Base limpia `7454b6b`. Riesgo: 30 s a 1080p cuesta ~4,50 USD y puede tardar más que 5/10 s (el sondeo del chat corta a los 15 min y ofrece reconsultar); no se verificará con una generación real de pago. Pestañas abiertas antiguas conservan las opciones 5/10 hasta recargar, y el servidor las seguirá aceptando.
+
 # Software · PRISMA · v10 cerrada · Varias referencias desde portada
 
 Objetivo: permitir generar desde la portada en modo Vídeo con hasta diez fotos, igual que en el chat.

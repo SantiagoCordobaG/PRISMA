@@ -104,6 +104,8 @@ test('valida modo, prompt, relación, duración, idempotencia e imagen', async (
     [form({ ...VIDEO, prompt: 'x'.repeat(2001) }), undefined, 400],
     [form({ ...VIDEO, ratio: '21:9' }), undefined, 400],
     [form({ ...VIDEO, duration: '7' }), undefined, 400],
+    [form({ ...VIDEO, duration: '45' }), undefined, 400],
+    [form({ ...VIDEO, duration: '60' }), undefined, 400],
     [form({ mode: 'image', prompt: 'x', ratio: '1:1', duration: '5' }), undefined, 200],
     [form({ mode: 'image', prompt: 'x', ratio: '1:1' }, new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' })), undefined, 400],
     [form(VIDEO), { idem: 'no-uuid' }, 400],
@@ -189,6 +191,31 @@ test('idempotencia: misma cookie, clave y cuerpo no reenvía; otro cuerpo respon
   const changed = await POST(post(form({ ...VIDEO, prompt: 'Otra cosa' }), { cookie, idem: key }));
   assert.equal(changed.status, 422);
   assert.equal(calls.length, 1);
+  const changedDuration = await POST(post(form({ ...VIDEO, duration: '15' }), { cookie, idem: key }));
+  assert.equal(changedDuration.status, 422);
+  assert.equal(calls.length, 1);
+});
+
+test('duraciones de vídeo 5, 10, 15 y 30 llegan como número al endpoint Wan 3.0', async () => {
+  mockFetch(submitOk);
+  for (const seconds of [5, 10, 15, 30]) {
+    calls = [];
+    const response = await POST(post(form({ ...VIDEO, duration: String(seconds) })));
+    assert.equal(response.status, 200, `duración ${seconds}`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/text-to-video');
+    assert.equal(JSON.parse(String(calls[0].init.body)).duration, seconds);
+  }
+});
+
+test('duración de vídeo fuera de 5, 10, 15 y 30: 400 con mensaje exacto sin llamar al proveedor', async () => {
+  mockFetch(submitOk);
+  for (const duration of ['7', '45', '60', '0', '', '15.5', 'abc', '-5']) {
+    const response = await POST(post(form({ ...VIDEO, duration })));
+    assert.equal(response.status, 400, `duración ${duration}`);
+    assert.equal((await response.json()).error, 'La duración debe ser 5, 10, 15 o 30 segundos.');
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('la caché de idempotencia se aísla por sesión', async () => {

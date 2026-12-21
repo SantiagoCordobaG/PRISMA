@@ -4,8 +4,10 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 | Modo | Modelo asignado en el servidor | Entradas |
 | --- | --- | --- |
-| Vídeo | Wan 3.0 | Texto, 5 o 10 segundos, resolución 480p, 720p o 1080p y hasta diez fotos de referencia |
+| Vídeo | Wan 3.0 | Texto, 5, 10, 15 o 30 segundos, resolución 480p, 720p o 1080p y hasta diez fotos de referencia |
 | Imagen | SOUL V2 | Texto |
+
+Wan 3.0 documenta duraciones de 2 a 30 segundos; la interfaz ofrece 5, 10, 15 y 30 s. Las duraciones de 45 y 60 s no se ofrecen porque exceden el máximo documentado del proveedor.
 
 ## Crear en el chat
 

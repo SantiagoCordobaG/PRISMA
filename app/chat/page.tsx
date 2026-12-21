@@ -12,6 +12,7 @@ import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import {
   DEFAULT_VIDEO_RESOLUTION,
+  VIDEO_DURATIONS,
   VIDEO_RESOLUTIONS,
   estimateVideoCostUsd,
   formatUsd,
@@ -474,8 +475,7 @@ export default function ChatPage() {
                     <label className="select">
                       <span className="sr-only">Duración</span>
                       <select value={duration} disabled={staging} onChange={(e) => setDuration(e.target.value)}>
-                        <option value="5">5 s</option>
-                        <option value="10">10 s</option>
+                        {VIDEO_DURATIONS.map((seconds) => <option key={seconds} value={seconds}>{seconds} s</option>)}
                       </select>
                       <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
                     </label>

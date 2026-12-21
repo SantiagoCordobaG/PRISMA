@@ -2,6 +2,8 @@
 export const VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const;
 export type VideoResolution = (typeof VIDEO_RESOLUTIONS)[number];
 export const DEFAULT_VIDEO_RESOLUTION: VideoResolution = '720p';
+export const VIDEO_DURATIONS = [5, 10, 15, 30] as const;
+export type VideoDuration = (typeof VIDEO_DURATIONS)[number];
 
 /** Tarifa estándar orientativa de Wan 3.0, USD por segundo. */
 export const VIDEO_USD_PER_SECOND: Record<VideoResolution, number> = {
