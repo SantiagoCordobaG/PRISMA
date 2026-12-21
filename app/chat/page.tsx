@@ -5,8 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import History from "../components/History";
 import LoginDialog from "../components/LoginDialog";
-import RefineFrame from "../components/RefineFrame";
-import { useChat } from "../components/ChatProvider";
+import RefineFrame, { type FrameMeta } from "../components/RefineFrame";
+import FrameDropzone from "../components/FrameDropzone";
+import VideoModeSelector from "../components/VideoModeSelector";
+import { useFrameAttachments } from "../components/use-frame-attachments";
+import { inferVideoRatio, inferVideoResolution } from "../components/video-frame";
+import { useChat, type ChatTurn } from "../components/ChatProvider";
 import { validateImageFile } from "../components/image-prep";
 import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
@@ -17,6 +21,7 @@ import {
   estimateVideoCostUsd,
   formatUsd,
   isVideoResolution,
+  type VideoMode,
   type VideoResolution,
 } from "../../lib/video";
 import "./chat.css";
@@ -45,7 +50,10 @@ export default function ChatPage() {
   const [ratio, setRatio] = useState("16:9");
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
+  const [videoMode, setVideoMode] = useState<VideoMode>("text");
+  const [audio, setAudio] = useState(true);
   const [files, setFiles] = useState<Attachment[]>([]);
+  const frames = useFrameAttachments();
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [staging, setStaging] = useState(false);
@@ -62,6 +70,8 @@ export default function ChatPage() {
   const wasAtEnd = useRef(true);
   const prevTurns = useRef(0);
   const isVideo = mode === "video";
+  const isFrames = isVideo && videoMode === "frames";
+  const isReferences = isVideo && videoMode === "references";
 
   // Drawer: foco dentro mientras está abierto, Escape cierra y devuelve el foco.
   useEffect(() => {
@@ -210,14 +220,79 @@ export default function ChatPage() {
     if (fileInput.current) fileInput.current.value = "";
   };
 
-  // Pegar en Vídeo: sólo fotos reales del evento; el texto sigue siendo nativo.
+  const changeVideoMode = (next: VideoMode) => {
+    setVideoMode(next);
+    setMessage("");
+    // En móvil, Referencias necesita el botón de adjuntar dentro de Opciones.
+    if (next === "references" && typeof window !== "undefined" && !window.matchMedia("(min-width: 720px)").matches) {
+      setOptionsOpen(true);
+    }
+  };
+
+  // Pegar en Vídeo (solo Referencias): fotos reales del evento; el texto sigue nativo.
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!isVideo || stagingRef.current) return;
+    if (!isVideo || !isReferences || stagingRef.current) return;
     const images = imageFilesFromClipboard(event.clipboardData);
     if (!images.length) return;
     event.preventDefault();
     if (addFiles(images)) setOptionsOpen(true);
   };
+
+  const continueVideo = (turn: ChatTurn, frame: File, meta: FrameMeta): string | null => {
+    closeArchived();
+    setMode("video");
+    setVideoMode("frames");
+    setOptionsOpen(false);
+    const reliable =
+      typeof turn.resolution === "string" ||
+      typeof turn.duration === "string" ||
+      typeof turn.videoMode === "string";
+    setRatio(reliable && /^\d+:\d+$/.test(turn.ratio) ? turn.ratio : inferVideoRatio(meta.width, meta.height));
+    setResolution(isVideoResolution(turn.resolution) ? turn.resolution : inferVideoResolution(meta.width, meta.height));
+    setAudio(typeof turn.audio === "boolean" ? turn.audio : true);
+    const problem = frames.setStart(frame, { clearEnd: true });
+    if (problem) {
+      setMessage(problem);
+      return problem;
+    }
+    setMessage("Último fotograma cargado como fotograma inicial. Escribe cómo continúa el vídeo y pulsa Generar.");
+    window.requestAnimationFrame(() => promptRef.current?.focus());
+    return null;
+  };
+
+  const extractFrameIntoComposer = (
+    _turn: ChatTurn,
+    at: "first" | "last",
+    frame: File,
+    _meta: FrameMeta,
+  ): string | null => {
+    setMode("video");
+    setVideoMode("frames");
+    if (at === "first") {
+      const problem = frames.setStart(frame, { clearEnd: true });
+      if (problem) {
+        setMessage(problem);
+        return problem;
+      }
+      setMessage("Fotograma inicial cargado en el compositor.");
+      return null;
+    }
+    if (!frames.getState().start) {
+      const missing = "Añade o extrae primero un fotograma inicial.";
+      setMessage(missing);
+      return missing;
+    }
+    const problem = frames.setEnd(frame);
+    if (problem) {
+      setMessage(problem);
+      return problem;
+    }
+    setMessage("Fotograma final cargado en el compositor.");
+    return null;
+  };
+
+  const beforeExtract = (at: "first" | "last"): string | null =>
+    at === "last" && !frames.getState().start ? "Añade o extrae primero un fotograma inicial." : null;
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -237,16 +312,25 @@ export default function ChatPage() {
     wasAtEnd.current = true;
     setStaging(true);
     try {
-      // En Imagen no se adjunta nada, aunque queden fotos en el borrador de Vídeo.
+      // Solo se envía lo del submodo activo; los borradores de otros se conservan.
       const outcome = await submit({
-        mode, prompt: text, ratio, duration, resolution,
-        files: isVideo ? files.map((item) => item.file) : [],
+        mode,
+        prompt: text,
+        ratio,
+        duration,
+        resolution,
+        videoMode: isVideo ? videoMode : undefined,
+        audio: isVideo ? audio : undefined,
+        files: isReferences ? files.map((item) => item.file) : [],
+        startFrame: isFrames ? frames.getState().start?.file ?? null : null,
+        endFrame: isFrames ? frames.getState().end?.file ?? null : null,
       });
       if (!mountedRef.current) return;
       if (outcome.kind === "dispatched") {
         closeArchived();
         setPrompt("");
         resetAttachments();
+        frames.reset();
       } else if (outcome.kind === "session") {
         setLoginOpen(true);
         setMessage(outcome.message);
@@ -360,8 +444,14 @@ export default function ChatPage() {
                       message: "Archivo guardado del Historial.",
                       ticket: null,
                       resultUrl: `/api/history/file?id=${encodeURIComponent(selected.id)}`,
+                      ...(selected.mode === "video"
+                        ? { streamUrl: `/api/video/source?id=${encodeURIComponent(selected.id)}` }
+                        : {}),
                       createdAt: Date.now(),
                     }}
+                    onContinue={continueVideo}
+                    onExtractFrame={extractFrameIntoComposer}
+                    beforeExtract={beforeExtract}
                   />
                 ) : (
                   <p className="chat-archive-note">
@@ -382,7 +472,12 @@ export default function ChatPage() {
                       <p>{turn.prompt}</p>
                       <span className="chat-idea-meta">{turn.kind === "video" ? "Vídeo" : "Imagen"}</span>
                     </article>
-                    <RefineFrame turn={turn} />
+                    <RefineFrame
+                      turn={turn}
+                      onContinue={continueVideo}
+                      onExtractFrame={extractFrameIntoComposer}
+                      beforeExtract={beforeExtract}
+                    />
                   </li>
                 ))}
               </ul>
@@ -415,6 +510,34 @@ export default function ChatPage() {
                   <span className="cost">Coste estimado: {formatUsd(estimateVideoCostUsd(resolution, Number(duration)))}</span>
                 )}
               </div>
+              {isVideo && (
+                <VideoModeSelector
+                  className="chat-video-modes"
+                  value={videoMode}
+                  disabled={staging}
+                  onChange={changeVideoMode}
+                />
+              )}
+              {isFrames && (
+                <div className="frame-grid chat-frame-grid">
+                  <FrameDropzone
+                    label="Fotograma inicial"
+                    previewUrl={frames.start?.url}
+                    disabled={staging}
+                    onFile={(file) => frames.setStart(file)}
+                    onRemove={frames.removeStart}
+                    onError={setMessage}
+                  />
+                  <FrameDropzone
+                    label="Fotograma final"
+                    previewUrl={frames.end?.url}
+                    disabled={staging || !frames.start}
+                    onFile={(file) => frames.setEnd(file)}
+                    onRemove={frames.removeEnd}
+                    onError={setMessage}
+                  />
+                </div>
+              )}
               <div className="chat-composer-actions">
                 <div className="mode-toggle chat-mode" role="group" aria-label="Tipo de contenido">
                   <label className="chat-mode-select">
@@ -435,14 +558,8 @@ export default function ChatPage() {
                 >
                   Opciones
                 </button>
-                <button className="btn-generate" type="submit" disabled={submitting}>
-                  {submitting ? "GENERANDO…" : "GENERAR"}
-                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9 9 3M4 3h5v5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                </button>
-              </div>
-              {optionsOpen && (
-                <div className="chat-composer-toolbar" id="chat-options">
-                  {isVideo && (
+                <div className={"chat-composer-toolbar" + (optionsOpen ? " is-open" : "")} id="chat-options">
+                  {isReferences && (
                     <>
                       <button type="button" className="icon-btn" aria-label="Adjuntar fotos de referencia" title="Fotos de referencia" disabled={staging} onClick={() => fileInput.current?.click()}>
                         <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
@@ -489,8 +606,22 @@ export default function ChatPage() {
                       <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
                     </label>
                   )}
+                  {isVideo && (
+                    <label className="select select-audio">
+                      <span className="sr-only">Audio</span>
+                      <select value={audio ? "true" : "false"} disabled={staging} aria-label="Audio" onChange={(e) => setAudio(e.target.value === "true")}>
+                        <option value="true">Con audio</option>
+                        <option value="false">Sin audio</option>
+                      </select>
+                      <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+                    </label>
+                  )}
                 </div>
-              )}
+                <button className="btn-generate" type="submit" disabled={submitting}>
+                  {submitting ? "GENERANDO…" : "GENERAR"}
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9 9 3M4 3h5v5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+              </div>
               {message && <p className="form-msg" role="status" aria-live="polite">{message}</p>}
             </div>
             <p className="chat-composer-note">Sin confirmación no se reintenta solo: consulta el estado o el Historial.</p>

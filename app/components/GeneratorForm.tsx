@@ -5,9 +5,12 @@ import { usePathname, useRouter } from "next/navigation";
 import { useChat } from "./ChatProvider";
 import ReferenceList from "./ReferenceList";
 import { useReferenceAttachments } from "./use-reference-attachments";
+import { useFrameAttachments } from "./use-frame-attachments";
+import FrameDropzone from "./FrameDropzone";
+import VideoModeSelector from "./VideoModeSelector";
 import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
-import { DEFAULT_VIDEO_RESOLUTION, VIDEO_DURATIONS, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoResolution } from "../../lib/video";
+import { DEFAULT_VIDEO_RESOLUTION, VIDEO_DURATIONS, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoMode, type VideoResolution } from "../../lib/video";
 
 type Props = {
   authenticated: boolean;
@@ -25,7 +28,10 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
   const [ratio, setRatio] = useState("16:9");
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
+  const [videoMode, setVideoMode] = useState<VideoMode>("text");
+  const [audio, setAudio] = useState(true);
   const { files, add, remove, reset } = useReferenceAttachments();
+  const frames = useFrameAttachments();
   const [message, setMessage] = useState("");
   const [staging, setStaging] = useState(false);
   const mountedRef = useRef(true);
@@ -63,9 +69,9 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
     if (fileInput.current) fileInput.current.value = "";
   };
 
-  // Pegar en Vídeo: una o varias fotos reales se acumulan; el texto sigue nativo.
+  // Pegar en Vídeo (solo Referencias): fotos reales se acumulan; el texto sigue nativo.
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!isVideo || stagingRef.current) return;
+    if (!isVideo || videoMode !== "references" || stagingRef.current) return;
     const images = imageFilesFromClipboard(event.clipboardData);
     if (!images.length) return;
     event.preventDefault();
@@ -89,19 +95,26 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
     }
     setStaging(true);
     try {
+      const isFrames = isVideo && videoMode === "frames";
+      const currentFrames = frames.getState();
       const outcome = await sendTurn({
         mode,
         prompt: text,
         ratio,
         duration,
         resolution,
-        files: isVideo ? files.map((item) => item.file) : [],
+        videoMode: isVideo ? videoMode : undefined,
+        audio: isVideo ? audio : undefined,
+        files: isVideo && videoMode === "references" ? files.map((item) => item.file) : [],
+        startFrame: isFrames ? currentFrames.start?.file ?? null : null,
+        endFrame: isFrames ? currentFrames.end?.file ?? null : null,
       });
       // Una resolución tardía no navega desde un formulario ya desmontado.
       if (!mountedRef.current) return;
       if (outcome.kind === "dispatched") {
         setPrompt("");
         reset();
+        frames.reset();
         if (fileInput.current) fileInput.current.value = "";
         // El primer envío abre /chat al despachar, sin esperar la respuesta del POST.
         if (pathname !== "/chat") router.push("/chat");
@@ -129,6 +142,14 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
         </button>
       </div>
 
+      {isVideo && (
+        <VideoModeSelector
+          value={videoMode}
+          disabled={staging}
+          onChange={(next) => { setVideoMode(next); setMessage(""); }}
+        />
+      )}
+
       <form className={"editor" + (isVideo ? "" : " mode-imagen")} onSubmit={submit} noValidate>
         <label className="sr-only" htmlFor="prompt">Describe lo que quieres generar</label>
         <textarea
@@ -151,15 +172,36 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
           {used} / {MAX_PROMPT_CHARS}
         </span>
 
-        {isVideo && (
+        {isVideo && videoMode === "references" && (
           <div className="ref-space">
             <ReferenceList files={files} disabled={staging} onRemove={(id) => { remove(id); setMessage(""); }} />
           </div>
         )}
 
+        {isVideo && videoMode === "frames" && (
+          <div className="frame-grid">
+            <FrameDropzone
+              label="Fotograma inicial"
+              previewUrl={frames.start?.url}
+              disabled={staging}
+              onFile={(file) => frames.setStart(file)}
+              onRemove={frames.removeStart}
+              onError={setMessage}
+            />
+            <FrameDropzone
+              label="Fotograma final"
+              previewUrl={frames.end?.url}
+              disabled={staging || !frames.start}
+              onFile={(file) => frames.setEnd(file)}
+              onRemove={frames.removeEnd}
+              onError={setMessage}
+            />
+          </div>
+        )}
+
         <div className="editor-toolbar">
           <div className="tb-left">
-            {isVideo && (
+            {isVideo && videoMode === "references" && (
               <>
                 <button type="button" className="icon-btn" aria-label="Adjuntar fotos de referencia" title="Fotos de referencia" disabled={staging} onClick={() => fileInput.current?.click()}>
                   <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
@@ -194,6 +236,17 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
                 <span className="select-label">Resolución</span>
                 <select id="resolution" value={resolution} disabled={staging} aria-label="Resolución" onChange={(e) => { if (isVideoResolution(e.target.value)) setResolution(e.target.value); }}>
                   {VIDEO_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+                <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+              </label>
+            )}
+
+            {isVideo && (
+              <label className="select select-audio" id="audioField">
+                <span className="sr-only">Audio</span>
+                <select id="audio" value={audio ? "true" : "false"} disabled={staging} aria-label="Audio" onChange={(e) => setAudio(e.target.value === "true")}>
+                  <option value="true">Con audio</option>
+                  <option value="false">Sin audio</option>
                 </select>
                 <svg viewBox="0 0 10 6" aria-hidden="true"><path d="m1 1 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
               </label>

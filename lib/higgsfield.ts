@@ -39,7 +39,7 @@ async function callProvider(stage: ProviderStage, call: () => Promise<Response>)
   }
 }
 
-import type { VideoResolution } from './video.ts';
+import type { VideoMode, VideoResolution } from './video.ts';
 
 export type GenerationInput = {
   mode: 'video' | 'image';
@@ -47,6 +47,10 @@ export type GenerationInput = {
   ratio: string;
   duration?: number;
   resolution?: VideoResolution;
+  videoMode?: VideoMode;
+  frames?: { start: string; end?: string };
+  references?: { images: string[]; videos?: string[]; audios?: string[] };
+  generateAudio?: boolean;
   /** URLs ya validadas por la API de referencias, en orden de selección. */
   referenceUrls?: string[];
 };
@@ -103,6 +107,12 @@ export function statusUrlFor(requestId: string): string {
 
 export function endpointFor(input: GenerationInput): string {
   if (input.mode === 'image') return `${HF_API_BASE}/higgsfield-ai/soul/v2/standard`;
+  if (input.videoMode === 'text') return `${HF_API_BASE}/alibaba/wan-3.0/text-to-video`;
+  if (input.videoMode === 'frames') return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
+  if (input.videoMode === 'references') return `${HF_API_BASE}/alibaba/wan-3.0/reference-to-video`;
+  // Compatibilidad con llamadas anteriores que solo aportaban referenceUrls.
+  if (input.frames) return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
+  if (input.references) return `${HF_API_BASE}/alibaba/wan-3.0/reference-to-video`;
   const references = input.referenceUrls?.length ?? 0;
   if (references > 1) return `${HF_API_BASE}/alibaba/wan-3.0/reference-to-video`;
   if (references === 1) return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
@@ -117,6 +127,26 @@ export function bodyFor(input: GenerationInput): Record<string, unknown> {
   if (input.duration !== undefined) body.duration = input.duration;
   // Solo vídeo; si el cliente antiguo no lo envía, se conserva el payload anterior.
   if (input.resolution !== undefined) body.resolution = input.resolution;
+  if (input.generateAudio !== undefined) body.generate_audio = input.generateAudio;
+  if (input.videoMode === 'text') return body;
+  if (input.videoMode === 'frames' || (input.videoMode === undefined && input.frames)) {
+    if (input.frames?.start) body.image_url = input.frames.start;
+    if (input.frames?.end) body.end_image_url = input.frames.end;
+    return body;
+  }
+  if (input.videoMode === 'references' || (input.videoMode === undefined && input.references)) {
+    if (input.references) {
+      body.image_urls = [...input.references.images];
+      if (input.references.videos && input.references.videos.length > 0) {
+        body.video_urls = [...input.references.videos];
+      }
+      if (input.references.audios && input.references.audios.length > 0) {
+        body.audio_urls = [...input.references.audios];
+      }
+    }
+    return body;
+  }
+  // Compatibilidad histórica con referenceUrls.
   const references = input.referenceUrls ?? [];
   if (references.length === 1) body.image_url = references[0];
   if (references.length > 1) body.image_urls = references;

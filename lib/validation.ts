@@ -28,7 +28,7 @@ export function ratioError(value: unknown): string | null {
 export function durationError(value: unknown): string | null {
   const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
   if (!(DURATIONS as readonly number[]).includes(number)) {
-    return 'La duración debe ser 5, 10, 15 o 30 segundos.';
+    return 'La duración debe ser un número entero entre 2 y 30 segundos.';
   }
   return null;
 }

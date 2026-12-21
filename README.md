@@ -4,24 +4,30 @@ Interfaz en español para generar vídeos e imágenes a través de Higgsfield. L
 
 | Modo | Modelo asignado en el servidor | Entradas |
 | --- | --- | --- |
-| Vídeo | Wan 3.0 | Texto, 5, 10, 15 o 30 segundos, resolución 480p, 720p o 1080p y hasta diez fotos de referencia |
+| Vídeo · Texto | Wan 3.0 (`text-to-video`) | Texto, 2–30 segundos, 480p/720p/1080p y audio opcional (activado por defecto) |
+| Vídeo · Fotogramas | Wan 3.0 (`image-to-video`) | Texto, fotograma inicial obligatorio y final opcional, 2–30 segundos, resolución y audio |
+| Vídeo · Referencias | Wan 3.0 (`reference-to-video`) | Texto, de 1 a 10 fotos de referencia en orden, 2–30 segundos, resolución y audio |
 | Imagen | SOUL V2 | Texto |
 
-Wan 3.0 documenta duraciones de 2 a 30 segundos; la interfaz ofrece 5, 10, 15 y 30 s. Las duraciones de 45 y 60 s no se ofrecen porque exceden el máximo documentado del proveedor.
+Wan 3.0 documenta duraciones enteras de 2 a 30 segundos; la interfaz y la API ofrecen cualquier entero entre 2 y 30 (5 s inicial). Elegir un fotograma final no añade sobrecoste a la estimación: el coste orientativo depende de la duración y la resolución, con las tarifas actuales por resolución. Las duraciones de 45 y 60 s no se ofrecen porque exceden el máximo documentado del proveedor.
 
 ## Crear en el chat
 
 Pulsa **Chat** en la cabecera de la portada para entrar sin generar. Si ya escribiste tu primera idea en la portada, con la sesión iniciada también puedes pulsar **Generar**: `/chat` se abre con tu mensaje y el estado de la solicitud.
 
-La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige **Vídeo** o **Imagen** en el cuadro inferior y abre **Opciones** para cambiar el formato o, en modo Vídeo, la duración y la resolución. Cada envío solicita una generación independiente.
+La imagen se muestra completa y el vídeo se puede reproducir en el hilo. Elige **Vídeo** o **Imagen** en el cuadro inferior. En modo **Vídeo**, elige además un submodo explícito: **Texto**, **Fotogramas** o **Referencias** (Texto al inicio). Solo se muestran los controles del submodo activo y se envía únicamente lo de ese submodo; al alternar se conservan los borradores de los otros. El selector de audio (**Con audio** o **Sin audio**) acompaña a la duración y la resolución. En pantallas de al menos 720 px, el botón de adjuntar (en Referencias), el formato, la duración, la resolución, el audio y **Generar** están directamente en la misma fila que el selector de modo; en pantallas más estrechas, abre **Opciones** para cambiar esos valores (al entrar en Referencias en móvil, Opciones se abre para mostrar el botón de adjuntar). Cada envío solicita una generación independiente.
 
-Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En modo **Vídeo**, puedes seleccionar fotos JPG, PNG o WebP con el botón de adjuntar, o copiar una foto y pegarla en el campo del prompt (`Ctrl+V`, `⌘V` o **Pegar**). Si tu navegador solo pega la dirección o no reconoce la foto, usa el selector de archivos.
-
-Tanto en la portada como en el chat puedes combinar fotos pegadas y seleccionadas, hasta **diez en total**. Pegar más fotos las añade al final, sin sustituir las anteriores. En el chat, las miniaturas aparecen en **Opciones**. Puedes quitar cada foto antes de generar. Una sola foto fija el fotograma inicial; de dos a diez sirven como referencias visuales en el orden en que las adjuntas. En modo **Imagen** solo se envía texto.
+Puedes escribir hasta **2.000 caracteres** por idea tanto en la portada como en el chat. En **Texto** no se adjuntan fotos. En **Fotogramas** hay dos contenedores discontinuos, **Fotograma inicial** y **Fotograma final**: admite clic, arrastrar y soltar, vista previa, reemplazo y eliminación; el inicial es obligatorio y el final queda deshabilitado hasta que exista un inicial (al quitar el inicial se limpia también el final). En **Referencias** puedes seleccionar fotos JPG, PNG o WebP con el botón de adjuntar o copiar una foto y pegarla en el campo del prompt (`Ctrl+V`, `⌘V` o **Pegar**); si tu navegador solo pega la dirección o no reconoce la foto, usa el selector de archivos. Tanto en la portada como en el chat puedes combinar fotos pegadas y seleccionadas, de **1 a 10** en total, en el orden en que las adjuntas. Las miniaturas aparecen en **Opciones** en pantallas estrechas y, desde 720 px, en una tira horizontal bajo la fila del compositor; puedes quitar cada foto antes de generar. En modo **Imagen** solo se envía texto.
 
 Al pulsar **Generar**, el navegador prepara las fotos como WebP y las sube por separado. El límite es de 20 MiB por original y 3 MiB por foto preparada. Si una foto no se puede preparar o subir, revisa el mensaje antes de intentarlo de nuevo. Si tenías el chat abierto antes de la actualización, recarga la página para adjuntar fotos.
 
 La conversación actual se conserva en la pestaña. Después de recargar, abre el **Historial** para recuperar las generaciones registradas.
+
+### Continuidad y fotogramas de un vídeo
+
+En un vídeo completado del hilo o de la vista del historial aparecen cuatro acciones: **Continuar vídeo**, **Extraer fotograma inicial**, **Extraer fotograma final** y **Descargar fotograma**. La extracción se hace en el navegador con Canvas; **Continuar vídeo** toma el último fotograma real como fotograma inicial en una nueva generación de **Fotogramas** y conserva la relación de aspecto, la resolución y el audio del vídeo anterior. **Extraer fotograma final** necesita un fotograma inicial ya cargado. No se genera ni se gasta al extraer o descargar. Para evitar problemas de CORS y no depender de FFmpeg en Vercel, el vídeo se lee en el mismo origen a través de `/api/video/source` (por sesión, con ticket o identificador del historial y soporte de `Range`); si el archivo guardado ya no está disponible o el navegador no puede decodificar el códec, se muestra un mensaje claro. **Descargar fotograma** guarda un JPEG del instante actual del reproductor.
+
+El streaming desde `/api/video/source` consume ancho de banda y tiempo de función en Vercel; los vídeos archivados sin metadatos deducen proporción y resolución de sus dimensiones.
 
 ## Historial compartido
 
@@ -55,7 +61,7 @@ Usar Node.js 22 y npm. En una copia nueva, instalar desde el archivo de bloqueo 
 
 Con credenciales reales, pulsar **Generar** envía el texto y, si corresponde, las referencias al proveedor. Las fotos se suben a Higgsfield antes de solicitar la generación; el historial registra el texto, no las fotos de entrada. Generar puede consumir saldo. Para probar sin gastar usa `npm test`. No conectes una instancia de pruebas a la base de datos de producción.
 
-En vídeo se selecciona 720p inicialmente. La interfaz muestra una estimación en USD basada en la tarifa estándar de Wan 3.0 [para texto](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground) y [para referencias sin vídeo de entrada](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Freference-to-video/playground), sin consultar al proveedor. El coste final lo determina Higgsfield. En modo Imagen no se elige resolución.
+En vídeo se selecciona 720p inicialmente y el audio está activado por defecto. La interfaz muestra una estimación en USD basada en la tarifa estándar de Wan 3.0 [para texto](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Ftext-to-video/playground), [para fotograma inicial](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Fimage-to-video/playground) y [para referencias sin vídeo de entrada](https://console.higgsfield.ai/models/alibaba%2Fwan-3.0%2Freference-to-video/playground), sin consultar al proveedor. El coste final lo determina Higgsfield. Un fotograma final opcional no añade sobrecoste a la estimación. En modo Imagen no se elige resolución, duración ni audio.
 
 ## Verificación
 

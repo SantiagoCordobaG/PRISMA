@@ -17,7 +17,7 @@ import {
 import { MAX_VIDEO_REFERENCES, normalizePrompt } from '../../../lib/generation-limits.ts';
 import { readReference } from '../../../lib/references.ts';
 import { sha256 } from '../../../lib/crypto.ts';
-import { isVideoResolution, type VideoResolution } from '../../../lib/video.ts';
+import { isVideoMode, isVideoResolution, type VideoMode, type VideoResolution } from '../../../lib/video.ts';
 import {
   findGeneration,
   getGeneration,
@@ -176,6 +176,24 @@ function isAmbiguous(cause: ProviderError): boolean {
   return cause.status === undefined || cause.status >= 500 || cause.status === 429;
 }
 
+type ReceiptResult =
+  | { ok: true; url: string; digest: string }
+  | { ok: false; response: Response };
+
+function readReceipt(password: string, sid: string, value: FormDataEntryValue | undefined): ReceiptResult {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    return { ok: false, response: error('La referencia de la foto no es válida.', 400) };
+  }
+  const reference = readReference(password, value);
+  if (!reference || reference.sid !== sid) {
+    return {
+      ok: false,
+      response: error('La referencia de la foto no es válida o ha caducado. Vuelve a adjuntarla.', 403),
+    };
+  }
+  return { ok: true, url: reference.url, digest: reference.digest };
+}
+
 export async function POST(request: Request): Promise<Response> {
   if (!isAllowedOrigin(request)) return error('Origen no permitido.', 403);
   // Sin secreto de worker no se considera desplegado el servicio: no se gasta.
@@ -237,40 +255,146 @@ export async function POST(request: Request): Promise<Response> {
     return error('El adjunto de imagen cambió de formato. Actualiza la página para volver a adjuntar la foto.', 400);
   }
 
+  const videoModeValues = form.getAll('videoMode');
+  const startFrameValues = form.getAll('startFrame');
+  const endFrameValues = form.getAll('endFrame');
+  const audioValues = form.getAll('audio');
   const referenceValues = form.getAll('reference');
-  if (mode !== 'video' && referenceValues.length > 0) {
-    return error('Las referencias solo se admiten en vídeo.', 400);
-  }
-  if (referenceValues.length > MAX_VIDEO_REFERENCES) {
-    return error(`Puedes adjuntar como máximo ${MAX_VIDEO_REFERENCES} fotos.`, 400);
-  }
-  const referenceUrls: string[] = [];
-  const referenceDigests: string[] = [];
-  for (const value of referenceValues) {
-    if (typeof value !== 'string' || value.trim().length === 0) {
-      return error('La referencia de la foto no es válida.', 400);
+
+  if (mode === 'image') {
+    if (videoModeValues.length > 0) return error('El modo de vídeo solo se admite en vídeo.', 400);
+    if (startFrameValues.length > 0 || endFrameValues.length > 0) {
+      return error('Los fotogramas solo se admiten en vídeo.', 400);
     }
-    const reference = readReference(config.config.password, value);
-    if (!reference || reference.sid !== session.sid) {
-      return error('La referencia de la foto no es válida o ha caducado. Vuelve a adjuntarla.', 403);
-    }
-    referenceUrls.push(reference.url);
-    referenceDigests.push(reference.digest);
+    if (audioValues.length > 0) return error('El audio solo se admite en vídeo.', 400);
+    if (referenceValues.length > 0) return error('Las referencias solo se admiten en vídeo.', 400);
   }
 
-  const fingerprint = sha256(
-    JSON.stringify({
+  let audio: boolean | undefined;
+  let videoMode: VideoMode | undefined;
+  if (mode === 'video') {
+    if (audioValues.length > 1) return error('El audio no puede repetirse.', 400);
+    if (audioValues.length === 1) {
+      const value = audioValues[0];
+      if (value !== 'true' && value !== 'false') return error('El audio no es válido.', 400);
+      audio = value === 'true';
+    }
+
+    if (videoModeValues.length > 1) return error('El modo de vídeo no puede repetirse.', 400);
+    if (videoModeValues.length === 1) {
+      const value = videoModeValues[0];
+      if (!isVideoMode(value)) return error('El modo de vídeo no es válido.', 400);
+      videoMode = value;
+    }
+    if (startFrameValues.length > 1) return error('El fotograma inicial no puede repetirse.', 400);
+    if (endFrameValues.length > 1) return error('El fotograma final no puede repetirse.', 400);
+    if (
+      videoMode === undefined &&
+      (startFrameValues.length > 0 || endFrameValues.length > 0 || audioValues.length > 0)
+    ) {
+      return error('El modo de vídeo no es válido.', 400);
+    }
+  }
+
+  const referenceUrls: string[] = [];
+  const referenceDigests: string[] = [];
+  let frames: { start: string; end?: string } | undefined;
+  let startDigest: string | undefined;
+  let endDigest: string | undefined;
+  let resolvedVideoMode: VideoMode | undefined;
+
+  if (mode === 'video') {
+    if (videoMode === undefined) {
+      // Compatibilidad histórica: 0 → texto, 1 → fotograma inicial, 2..10 → referencias.
+      if (referenceValues.length > MAX_VIDEO_REFERENCES) {
+        return error(`Puedes adjuntar como máximo ${MAX_VIDEO_REFERENCES} fotos.`, 400);
+      }
+      for (const value of referenceValues) {
+        const receipt = readReceipt(config.config.password, session.sid, value);
+        if (!receipt.ok) return receipt.response;
+        referenceUrls.push(receipt.url);
+        referenceDigests.push(receipt.digest);
+      }
+      if (referenceValues.length === 0) {
+        resolvedVideoMode = 'text';
+      } else if (referenceValues.length === 1) {
+        resolvedVideoMode = 'frames';
+        frames = { start: referenceUrls[0]! };
+      } else {
+        resolvedVideoMode = 'references';
+      }
+    } else if (videoMode === 'text') {
+      if (referenceValues.length > 0) return error('El modo Texto no admite fotos de referencia.', 400);
+      if (startFrameValues.length > 0 || endFrameValues.length > 0) {
+        return error('El modo Texto no admite fotogramas.', 400);
+      }
+      resolvedVideoMode = 'text';
+    } else if (videoMode === 'frames') {
+      if (referenceValues.length > 0) return error('El modo Fotogramas no admite fotos de referencia.', 400);
+      if (startFrameValues.length === 0) return error('El fotograma inicial es obligatorio.', 400);
+      const start = readReceipt(config.config.password, session.sid, startFrameValues[0]);
+      if (!start.ok) return start.response;
+      startDigest = start.digest;
+      let endUrl: string | undefined;
+      if (endFrameValues.length > 0) {
+        const end = readReceipt(config.config.password, session.sid, endFrameValues[0]);
+        if (!end.ok) return end.response;
+        endDigest = end.digest;
+        endUrl = end.url;
+      }
+      frames = { start: start.url, ...(endUrl ? { end: endUrl } : {}) };
+      resolvedVideoMode = 'frames';
+    } else {
+      if (startFrameValues.length > 0 || endFrameValues.length > 0) {
+        return error('El modo Referencias no admite fotogramas.', 400);
+      }
+      if (referenceValues.length === 0) return error('Selecciona al menos una imagen de referencia.', 400);
+      if (referenceValues.length > MAX_VIDEO_REFERENCES) {
+        return error(`Puedes adjuntar como máximo ${MAX_VIDEO_REFERENCES} fotos.`, 400);
+      }
+      for (const value of referenceValues) {
+        const receipt = readReceipt(config.config.password, session.sid, value);
+        if (!receipt.ok) return receipt.response;
+        referenceUrls.push(receipt.url);
+        referenceDigests.push(receipt.digest);
+      }
+      resolvedVideoMode = 'references';
+    }
+  }
+
+  let fingerprint: string;
+  if (mode === 'video' && videoMode !== undefined) {
+    const explicitFingerprint: Record<string, unknown> = {
       mode,
+      videoMode,
       prompt: promptText,
       ratio,
       duration: duration ?? null,
       resolution: resolution ?? null,
-      // Con una foto se conserva la huella histórica del fotograma; con varias,
-      // la lista ordenada de contenidos. Nunca URLs ni tokens.
-      image: referenceDigests.length === 1 ? referenceDigests[0] : null,
-      ...(referenceDigests.length > 1 ? { references: referenceDigests } : {}),
-    }),
-  );
+      audio: audio ?? null,
+    };
+    if (videoMode === 'frames') {
+      explicitFingerprint.startFrame = startDigest ?? null;
+      explicitFingerprint.endFrame = endDigest ?? null;
+    } else if (videoMode === 'references') {
+      explicitFingerprint.references = referenceDigests;
+    }
+    fingerprint = sha256(JSON.stringify(explicitFingerprint));
+  } else {
+    fingerprint = sha256(
+      JSON.stringify({
+        mode,
+        prompt: promptText,
+        ratio,
+        duration: duration ?? null,
+        resolution: resolution ?? null,
+        // Con una foto se conserva la huella histórica del fotograma; con varias,
+        // la lista ordenada de contenidos. Nunca URLs ni tokens.
+        image: referenceDigests.length === 1 ? referenceDigests[0] : null,
+        ...(referenceDigests.length > 1 ? { references: referenceDigests } : {}),
+      }),
+    );
+  }
   // La caché y la identidad remota se separan por sesión: otra sesión que
   // repita el UUID no recibe este ticket ni reutiliza la generación.
   const cacheKey = `${session.sid}:${idempotencyKey}`;
@@ -367,7 +491,10 @@ export async function POST(request: Request): Promise<Response> {
         ratio: ratio as string,
         duration,
         resolution,
-        referenceUrls,
+        videoMode: resolvedVideoMode,
+        ...(resolvedVideoMode === 'frames' && frames ? { frames } : {}),
+        ...(resolvedVideoMode === 'references' ? { references: { images: referenceUrls } } : {}),
+        ...(audio !== undefined ? { generateAudio: audio } : {}),
       };
       const result = await submitGeneration(
         config.config,

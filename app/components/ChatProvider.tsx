@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
+import type { VideoMode } from "../../lib/video";
 import { PrepError, SessionExpiredError, isRealWebp, prepareWebp, uploadReference } from "./image-prep";
 
 export type TurnKind = "video" | "image";
@@ -17,6 +18,11 @@ export type ChatTurn = {
   ticket: string | null;
   resultUrl: string | null;
   createdAt: number;
+  resolution?: string;
+  duration?: string;
+  audio?: boolean;
+  videoMode?: VideoMode;
+  streamUrl?: string;
 };
 
 export type SubmitInput = {
@@ -26,6 +32,10 @@ export type SubmitInput = {
   duration: string;
   resolution: string;
   files: File[];
+  videoMode?: VideoMode;
+  audio?: boolean;
+  startFrame?: File | null;
+  endFrame?: File | null;
 };
 
 // Resultado discriminado: cada formulario decide si limpia, conserva o pide login.
@@ -203,9 +213,11 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
           return;
         }
         if (data.status === "completed" && data.url) {
+          const streamUrl = kind === "video" ? `/api/video/source?ticket=${encodeURIComponent(ticket)}` : undefined;
           patch(id, {
             status: "completed",
             resultUrl: String(data.url),
+            ...(streamUrl ? { streamUrl } : {}),
             ticket: null,
             message: "Resultado temporal. Comprueba la copia guardada en el Historial.",
           });
@@ -254,8 +266,36 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
       if (promptLength(input.prompt) > MAX_PROMPT_CHARS) {
         return { kind: "invalid", message: `El texto supera ${MAX_PROMPT_CHARS} caracteres: acórtalo para generar.` };
       }
-      if (input.mode === "video" && input.files.length > MAX_VIDEO_REFERENCES) {
-        return { kind: "invalid", message: `Máximo ${MAX_VIDEO_REFERENCES} fotos por generación.` };
+      const isVideo = input.mode === "video";
+      if (!isVideo && (input.files.length > 0 || input.startFrame || input.endFrame)) {
+        return { kind: "invalid", message: "El modo Imagen solo admite texto." };
+      }
+      let referenceFiles: File[] = [];
+      let frameFiles: File[] = [];
+      if (isVideo) {
+        if (input.videoMode === undefined) {
+          // Compatibilidad histórica: 0 → texto, 1 → inicial, 2..10 → referencias.
+          if (input.files.length > MAX_VIDEO_REFERENCES) {
+            return { kind: "invalid", message: `Máximo ${MAX_VIDEO_REFERENCES} fotos por generación.` };
+          }
+          referenceFiles = input.files;
+        } else if (input.videoMode === "text") {
+          if (input.files.length > 0) return { kind: "invalid", message: "El modo Texto no admite fotos de referencia." };
+          if (input.startFrame || input.endFrame) return { kind: "invalid", message: "El modo Texto no admite fotogramas." };
+        } else if (input.videoMode === "frames") {
+          if (input.files.length > 0) return { kind: "invalid", message: "El modo Fotogramas no admite fotos de referencia." };
+          if (!input.startFrame) return { kind: "invalid", message: "Añade un fotograma inicial para generar." };
+          frameFiles = input.endFrame ? [input.startFrame, input.endFrame] : [input.startFrame];
+        } else {
+          if (input.startFrame || input.endFrame) return { kind: "invalid", message: "El modo Referencias no admite fotogramas." };
+          if (input.files.length === 0) {
+            return { kind: "invalid", message: "Añade al menos una foto de referencia para generar." };
+          }
+          if (input.files.length > MAX_VIDEO_REFERENCES) {
+            return { kind: "invalid", message: `Máximo ${MAX_VIDEO_REFERENCES} fotos por generación.` };
+          }
+          referenceFiles = input.files;
+        }
       }
       submittingRef.current = true;
       setSubmitting(true);
@@ -276,6 +316,14 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
           ticket: null,
           resultUrl: null,
           createdAt: Date.now(),
+          ...(isVideo
+            ? {
+                resolution: input.resolution,
+                duration: input.duration,
+                ...(typeof input.audio === "boolean" ? { audio: input.audio } : {}),
+                ...(input.videoMode ? { videoMode: input.videoMode } : {}),
+              }
+            : {}),
         },
       ]);
       const release = () => {
@@ -288,9 +336,11 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
       aborts.current.set(id, controller);
       try {
         const references: string[] = [];
-        const files = kind === "video" ? input.files : [];
-        // Una foto cada vez, en orden: sin diez conversiones en paralelo.
-        for (const file of files) {
+        const frameReceipts: string[] = [];
+        const uploaded: string[] = [];
+        // Un archivo cada vez, en orden: inicial→final o referencias en orden.
+        const queue = isVideo && input.videoMode === "frames" ? frameFiles : referenceFiles;
+        for (const file of queue) {
           if (!mounted.current || epoch.current !== runEpoch) {
             aborts.current.delete(id);
             release();
@@ -298,8 +348,10 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
           }
           const blob = await prepareWebp(file, controller.signal);
           if (!(await isRealWebp(blob))) throw new PrepError("La conversión no produjo WebP real.");
-          references.push(await uploadReference(blob, controller.signal));
+          uploaded.push(await uploadReference(blob, controller.signal));
         }
+        if (isVideo && input.videoMode === "frames") frameReceipts.push(...uploaded);
+        else references.push(...uploaded);
         if (!mounted.current || epoch.current !== runEpoch) {
           aborts.current.delete(id);
           release();
@@ -312,7 +364,14 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
         if (kind === "video") {
           body.append("duration", input.duration);
           body.append("resolution", input.resolution);
-          for (const reference of references) body.append("reference", reference);
+          if (input.videoMode !== undefined) body.append("videoMode", input.videoMode);
+          if (typeof input.audio === "boolean") body.append("audio", String(input.audio));
+          if (input.videoMode === "frames") {
+            if (frameReceipts[0]) body.append("startFrame", frameReceipts[0]);
+            if (frameReceipts[1]) body.append("endFrame", frameReceipts[1]);
+          } else {
+            for (const reference of references) body.append("reference", reference);
+          }
         }
         const request = fetch("/api/generate", {
           method: "POST",

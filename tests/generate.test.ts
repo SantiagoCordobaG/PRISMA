@@ -103,7 +103,7 @@ test('valida modo, prompt, relación, duración, idempotencia e imagen', async (
     [form({ ...VIDEO, prompt: '   ' }), undefined, 400],
     [form({ ...VIDEO, prompt: 'x'.repeat(2001) }), undefined, 400],
     [form({ ...VIDEO, ratio: '21:9' }), undefined, 400],
-    [form({ ...VIDEO, duration: '7' }), undefined, 400],
+    [form({ ...VIDEO, duration: '1' }), undefined, 400],
     [form({ ...VIDEO, duration: '45' }), undefined, 400],
     [form({ ...VIDEO, duration: '60' }), undefined, 400],
     [form({ mode: 'image', prompt: 'x', ratio: '1:1', duration: '5' }), undefined, 200],
@@ -144,7 +144,7 @@ test('texto a vídeo usa el endpoint fijo, la Idempotency-Key y sin redirects', 
   assert.equal(headers.Authorization, `Key ${ENV.HF_API_KEY_ID}:${ENV.HF_API_KEY_SECRET}`);
   assert.match(headers['Idempotency-Key'], /^prisma-[0-9a-f]{64}$/);
   assert.ok(headers['Idempotency-Key'].length <= 255);
-  const body = JSON.parse(String(calls[0].init.body));
+  const body: Record<string, unknown> = JSON.parse(String(calls[0].init.body));
   assert.deepEqual(body, { prompt: VIDEO.prompt, aspect_ratio: '16:9', duration: 10 });
 });
 
@@ -196,9 +196,9 @@ test('idempotencia: misma cookie, clave y cuerpo no reenvía; otro cuerpo respon
   assert.equal(calls.length, 1);
 });
 
-test('duraciones de vídeo 5, 10, 15 y 30 llegan como número al endpoint Wan 3.0', async () => {
+test('duraciones de vídeo enteras 2–30 llegan como número al endpoint Wan 3.0', async () => {
   mockFetch(submitOk);
-  for (const seconds of [5, 10, 15, 30]) {
+  for (const seconds of [2, 5, 7, 10, 15, 30]) {
     calls = [];
     const response = await POST(post(form({ ...VIDEO, duration: String(seconds) })));
     assert.equal(response.status, 200, `duración ${seconds}`);
@@ -208,12 +208,12 @@ test('duraciones de vídeo 5, 10, 15 y 30 llegan como número al endpoint Wan 3.
   }
 });
 
-test('duración de vídeo fuera de 5, 10, 15 y 30: 400 con mensaje exacto sin llamar al proveedor', async () => {
+test('duración de vídeo fuera de 2–30: 400 con mensaje exacto sin llamar al proveedor', async () => {
   mockFetch(submitOk);
-  for (const duration of ['7', '45', '60', '0', '', '15.5', 'abc', '-5']) {
+  for (const duration of ['1', '0', '31', '45', '60', '15.5', '', 'abc', '-5']) {
     const response = await POST(post(form({ ...VIDEO, duration })));
     assert.equal(response.status, 400, `duración ${duration}`);
-    assert.equal((await response.json()).error, 'La duración debe ser 5, 10, 15 o 30 segundos.');
+    assert.equal((await response.json()).error, 'La duración debe ser un número entero entre 2 y 30 segundos.');
   }
   assert.equal(calls.length, 0);
 });
@@ -508,4 +508,327 @@ test('un prompt de 2.000 puntos con saltos LF llega íntegro pese al CRLF del mu
   const tooLong = await POST(post(form({ ...VIDEO, prompt: `${prompt}z` })));
   assert.equal(tooLong.status, 400);
   assert.equal(calls.length, 1);
+});
+
+function receipt(url: string, digestBytes: Uint8Array, sidValue: string, now?: number): string {
+  return createReference(ENV.PRISMA_PASSWORD, sidValue, url, contentDigest(digestBytes), now);
+}
+
+function withField(fields: Record<string, string>, name: string, value: string): FormData {
+  const data = form(fields);
+  data.append(name, value);
+  return data;
+}
+
+test('videoMode=text usa text-to-video y no envía campos de imagen', async () => {
+  mockFetch(submitOk);
+  const response = await POST(post(form({ ...VIDEO, videoMode: 'text' })));
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/text-to-video');
+  const body: Record<string, unknown> = JSON.parse(String(calls[0].init.body));
+  assert.deepEqual(body, { prompt: VIDEO.prompt, aspect_ratio: '16:9', duration: 10 });
+  const bodyRecord = body as Record<string, unknown>;
+  assert.equal('generate_audio' in bodyRecord, false);
+  assert.equal(bodyRecord.image_url, undefined);
+  assert.equal(bodyRecord.image_urls, undefined);
+});
+
+test('videoMode=frames usa image-to-video con inicial y final opcional', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const start = receipt('https://cdn.example.com/start.webp', new Uint8Array([1]), sid);
+  const end = receipt('https://cdn.example.com/end.webp', new Uint8Array([2]), sid);
+
+  const onlyStart = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: start }), { cookie }));
+  assert.equal(onlyStart.status, 200);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
+  const startBody = JSON.parse(String(calls[0].init.body));
+  assert.equal(startBody.image_url, 'https://cdn.example.com/start.webp');
+  assert.equal('end_image_url' in startBody, false);
+  assert.equal(startBody.image_urls, undefined);
+
+  const both = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: start, endFrame: end }), { cookie }));
+  assert.equal(both.status, 200);
+  assert.equal(calls[1].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/image-to-video');
+  const bothBody = JSON.parse(String(calls[1].init.body));
+  assert.equal(bothBody.image_url, 'https://cdn.example.com/start.webp');
+  assert.equal(bothBody.end_image_url, 'https://cdn.example.com/end.webp');
+});
+
+test('videoMode=references usa reference-to-video con 1 y 10 imágenes en orden', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const refs = Array.from({ length: 10 }, (_, index) =>
+    receipt(`https://cdn.example.com/${index}.webp`, new Uint8Array([index + 1]), sid),
+  );
+
+  const one = await POST(post(withReferences(refs.slice(0, 1), { ...VIDEO, videoMode: 'references' }), { cookie }));
+  assert.equal(one.status, 200);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/reference-to-video');
+  const oneBody = JSON.parse(String(calls[0].init.body));
+  assert.deepEqual(oneBody.image_urls, ['https://cdn.example.com/0.webp']);
+  assert.equal(oneBody.image_url, undefined);
+
+  const ten = await POST(post(withReferences(refs, { ...VIDEO, videoMode: 'references' }), { cookie }));
+  assert.equal(ten.status, 200);
+  assert.equal(calls[1].url, 'https://api.higgsfield.ai/alibaba/wan-3.0/reference-to-video');
+  assert.deepEqual(
+    JSON.parse(String(calls[1].init.body)).image_urls,
+    refs.map((_, index) => `https://cdn.example.com/${index}.webp`),
+  );
+});
+
+test('videoMode=references rechaza 0 y 11 referencias con mensaje exacto sin llamar al proveedor', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const refs = Array.from({ length: 11 }, (_, index) =>
+    receipt(`https://cdn.example.com/${index}.webp`, new Uint8Array([index + 1]), sid),
+  );
+  const zero = await POST(post(form({ ...VIDEO, videoMode: 'references' }), { cookie }));
+  assert.equal(zero.status, 400);
+  assert.equal((await zero.json()).error, 'Selecciona al menos una imagen de referencia.');
+  const eleven = await POST(post(withReferences(refs, { ...VIDEO, videoMode: 'references' }), { cookie }));
+  assert.equal(eleven.status, 400);
+  assert.equal((await eleven.json()).error, 'Puedes adjuntar como máximo 10 fotos.');
+  assert.equal(calls.length, 0);
+});
+
+test('modos explícitos rechazan campos cruzados y falta de fotograma inicial', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const ref = receipt('https://cdn.example.com/a.webp', new Uint8Array([3]), sid);
+  const start = receipt('https://cdn.example.com/start.webp', new Uint8Array([4]), sid);
+  const cases: Array<{ data: FormData; expected: string } | { data: FormData; expected: number }> = [
+    { data: withReferences([ref], { ...VIDEO, videoMode: 'text' }), expected: 400 },
+    { data: form({ ...VIDEO, videoMode: 'text', startFrame: start }), expected: 400 },
+    { data: form({ ...VIDEO, videoMode: 'text', endFrame: start }), expected: 400 },
+    { data: withReferences([ref], { ...VIDEO, videoMode: 'frames', startFrame: start }), expected: 400 },
+    { data: form({ ...VIDEO, videoMode: 'frames' }), expected: 'El fotograma inicial es obligatorio.' },
+    { data: form({ ...VIDEO, videoMode: 'frames', endFrame: start }), expected: 'El fotograma inicial es obligatorio.' },
+    { data: withReferences([ref], { ...VIDEO, videoMode: 'references', startFrame: start }), expected: 400 },
+    { data: withReferences([ref], { ...VIDEO, videoMode: 'references', endFrame: start }), expected: 400 },
+    { data: withField({ ...VIDEO, videoMode: 'text' }, 'videoMode', 'frames'), expected: 400 },
+    { data: form({ ...VIDEO, videoMode: 'otro' }), expected: 400 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: start, endFrame: ref }), expected: 200 },
+  ];
+  // Los dos últimos campos repetidos se prueban con valores válidos de forma.
+  const repeatedStart = form({ ...VIDEO, videoMode: 'frames', startFrame: start });
+  repeatedStart.append('startFrame', start);
+  cases.push({ data: repeatedStart, expected: 400 });
+  const repeatedEnd = form({ ...VIDEO, videoMode: 'frames', startFrame: start });
+  repeatedEnd.append('endFrame', ref);
+  repeatedEnd.append('endFrame', ref);
+  cases.push({ data: repeatedEnd, expected: 400 });
+  const repeatedAudio = form({ ...VIDEO, videoMode: 'text', audio: 'true' });
+  repeatedAudio.append('audio', 'false');
+  cases.push({ data: repeatedAudio, expected: 400 });
+  cases.push({ data: form({ ...VIDEO, startFrame: start }), expected: 400 });
+  cases.push({ data: form({ ...VIDEO, endFrame: start }), expected: 400 });
+  cases.push({ data: form({ ...VIDEO, audio: 'true' }), expected: 400 });
+
+  for (const entry of cases) {
+    calls = [];
+    const response = await POST(post(entry.data, { cookie }));
+    if (typeof entry.expected === 'string') {
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error, entry.expected);
+    } else {
+      assert.equal(response.status, entry.expected);
+    }
+    if (entry.expected !== 200) assert.equal(calls.length, 0);
+  }
+});
+
+test('videoMode=... y audio en imagen se rechazan con 400 sin llamar al proveedor', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const ref = receipt('https://cdn.example.com/a.webp', new Uint8Array([5]), sid);
+  const cases: FormData[] = [
+    form({ mode: 'image', prompt: 'x', ratio: '1:1', videoMode: 'text' }),
+    form({ mode: 'image', prompt: 'x', ratio: '1:1', startFrame: ref }),
+    form({ mode: 'image', prompt: 'x', ratio: '1:1', endFrame: ref }),
+    form({ mode: 'image', prompt: 'x', ratio: '1:1', audio: 'true' }),
+  ];
+  for (const data of cases) {
+    const response = await POST(post(data, { cookie }));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('frames y references rechazan recibos vacíos, vencidos, alterados o de otra sesión', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const validStart = receipt('https://cdn.example.com/start.webp', new Uint8Array([6]), sid);
+  const tampered = `${validStart.slice(0, -1)}${validStart.endsWith('A') ? 'B' : 'A'}`;
+  const expired = receipt('https://cdn.example.com/expired.webp', new Uint8Array([6]), sid, 0);
+  const otherSession = receipt('https://cdn.example.com/other.webp', new Uint8Array([6]), 'otra-sesion');
+  const cases: Array<{ data: FormData; status: number }> = [
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: '' }), status: 400 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: tampered }), status: 403 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: expired }), status: 403 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: otherSession }), status: 403 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: validStart, endFrame: tampered }), status: 403 },
+    { data: form({ ...VIDEO, videoMode: 'frames', startFrame: validStart, endFrame: expired }), status: 403 },
+    { data: withReferences([''], { ...VIDEO, videoMode: 'references' }), status: 400 },
+    { data: withReferences([tampered], { ...VIDEO, videoMode: 'references' }), status: 403 },
+    { data: withReferences([expired], { ...VIDEO, videoMode: 'references' }), status: 403 },
+    { data: withReferences([otherSession], { ...VIDEO, videoMode: 'references' }), status: 403 },
+  ];
+  for (const entry of cases) {
+    const response = await POST(post(entry.data, { cookie }));
+    assert.equal(response.status, entry.status);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('audio true/false llega como generate_audio booleano; inválido se rechaza', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const withTrue = await POST(post(form({ ...VIDEO, videoMode: 'text', audio: 'true' }), { cookie }));
+  assert.equal(withTrue.status, 200);
+  assert.equal(JSON.parse(String(calls[0].init.body)).generate_audio, true);
+  const withFalse = await POST(post(form({ ...VIDEO, videoMode: 'text', audio: 'false' }), { cookie }));
+  assert.equal(withFalse.status, 200);
+  assert.equal(JSON.parse(String(calls[1].init.body)).generate_audio, false);
+  assert.equal(calls.length, 2);
+
+  for (const audio of ['yes', '', 'TRUE', '1', new File([new Uint8Array([1])], 'a.txt', { type: 'text/plain' })]) {
+    const data = form({ ...VIDEO, videoMode: 'text' });
+    data.set('audio', audio as unknown as string);
+    const response = await POST(post(data, { cookie }));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('fingerprint histórico intacto para legacy 0, 1 y varias referencias', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const bytesOne = new Uint8Array([11]);
+  const bytesTwo = new Uint8Array([12]);
+  const one = receipt('https://cdn.example.com/one.webp', bytesOne, sid);
+  const two = receipt('https://cdn.example.com/two.webp', bytesTwo, sid);
+
+  assert.equal((await POST(post(form(VIDEO), { cookie }))).status, 200);
+  const expectedZero = sha256(JSON.stringify({
+    mode: 'video',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    image: null,
+  }));
+  assert.equal(fakeRows()[0].fingerprint, expectedZero);
+
+  assert.equal((await POST(post(withReferences([one]), { cookie }))).status, 200);
+  const expectedOne = sha256(JSON.stringify({
+    mode: 'video',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    image: contentDigest(bytesOne),
+  }));
+  assert.equal(fakeRows()[1].fingerprint, expectedOne);
+
+  assert.equal((await POST(post(withReferences([one, two]), { cookie }))).status, 200);
+  const expectedMany = sha256(JSON.stringify({
+    mode: 'video',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    image: null,
+    references: [contentDigest(bytesOne), contentDigest(bytesTwo)],
+  }));
+  assert.equal(fakeRows()[2].fingerprint, expectedMany);
+});
+
+test('fingerprint explícito incluye videoMode, fotogramas, referencias ordenadas y audio', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const startBytes = new Uint8Array([21]);
+  const endBytes = new Uint8Array([22]);
+  const start = receipt('https://cdn.example.com/start.webp', startBytes, sid);
+  const end = receipt('https://cdn.example.com/end.webp', endBytes, sid);
+
+  assert.equal((await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: start }), { cookie }))).status, 200);
+  const expectedFrames = sha256(JSON.stringify({
+    mode: 'video',
+    videoMode: 'frames',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    audio: null,
+    startFrame: contentDigest(startBytes),
+    endFrame: null,
+  }));
+  assert.equal(fakeRows()[0].fingerprint, expectedFrames);
+
+  assert.equal((await POST(post(withReferences([start, end], { ...VIDEO, videoMode: 'references', audio: 'true' }), { cookie }))).status, 200);
+  const expectedReferences = sha256(JSON.stringify({
+    mode: 'video',
+    videoMode: 'references',
+    prompt: VIDEO.prompt,
+    ratio: '16:9',
+    duration: 10,
+    resolution: null,
+    audio: true,
+    references: [contentDigest(startBytes), contentDigest(endBytes)],
+  }));
+  assert.equal(fakeRows()[1].fingerprint, expectedReferences);
+});
+
+test('fingerprint explícito cambia con fotograma final, audio u orden; mismas URLs nuevas no duplican', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const startA = receipt('https://cdn.example.com/start-a.webp', new Uint8Array([31]), sid);
+  const startB = receipt('https://cdn.example.com/start-b.webp', new Uint8Array([32]), sid);
+  const endA = receipt('https://cdn.example.com/end-a.webp', new Uint8Array([33]), sid);
+
+  const framesKey = nextIdem();
+  const first = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: startA }), { cookie, idem: framesKey }));
+  assert.equal(first.status, 200);
+  const repeat = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: startA }), { cookie, idem: framesKey }));
+  assert.equal(repeat.status, 200);
+  assert.equal(calls.length, 1);
+  const withEnd = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: startA, endFrame: endA }), { cookie, idem: framesKey }));
+  assert.equal(withEnd.status, 422);
+  const withAudio = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: startA, audio: 'true' }), { cookie, idem: framesKey }));
+  assert.equal(withAudio.status, 422);
+  const changedStart = await POST(post(form({ ...VIDEO, videoMode: 'frames', startFrame: startB }), { cookie, idem: framesKey }));
+  assert.equal(changedStart.status, 422);
+  assert.equal(calls.length, 1);
+
+  const refsKey = nextIdem();
+  const refA = receipt('https://cdn.example.com/a.webp', new Uint8Array([41]), sid);
+  const refB = receipt('https://cdn.example.com/b.webp', new Uint8Array([42]), sid);
+  const newA = receipt('https://cdn.example.com/a-nueva.webp', new Uint8Array([41]), sid);
+  const refsFirst = await POST(post(withReferences([refA, refB], { ...VIDEO, videoMode: 'references' }), { cookie, idem: refsKey }));
+  assert.equal(refsFirst.status, 200);
+  const refsAgain = await POST(post(withReferences([newA, refB], { ...VIDEO, videoMode: 'references' }), { cookie, idem: refsKey }));
+  assert.equal(refsAgain.status, 200);
+  assert.deepEqual(await refsAgain.json(), await refsFirst.json());
+  assert.equal(calls.length, 2);
+  const reordered = await POST(post(withReferences([refB, refA], { ...VIDEO, videoMode: 'references' }), { cookie, idem: refsKey }));
+  assert.equal(reordered.status, 422);
+  assert.equal(calls.length, 2);
+
+  const modeKey = nextIdem();
+  assert.equal((await POST(post(form({ ...VIDEO, videoMode: 'text' }), { cookie, idem: modeKey }))).status, 200);
+  const otherMode = await POST(post(withReferences([refA], { ...VIDEO, videoMode: 'references' }), { cookie, idem: modeKey }));
+  assert.equal(otherMode.status, 422);
+  assert.equal(calls.length, 3);
 });
