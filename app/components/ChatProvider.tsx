@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import type { VideoMode } from "../../lib/video";
-import { PrepError, SessionExpiredError, isRealWebp, prepareWebp, uploadReference } from "./image-prep";
+import { PrepError, SessionExpiredError, prepareReferenceImage, uploadReference } from "./image-prep";
 
 export type TurnKind = "video" | "image";
 export type TurnStatus = "sending" | "queued" | "in_progress" | "completed" | "failed" | "timeout" | "uncertain";
@@ -346,8 +346,7 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
             release();
             return { kind: "blocked" };
           }
-          const blob = await prepareWebp(file, controller.signal);
-          if (!(await isRealWebp(blob))) throw new PrepError("La conversión no produjo WebP real.");
+          const blob = await prepareReferenceImage(file, controller.signal);
           uploaded.push(await uploadReference(blob, controller.signal));
         }
         if (isVideo && input.videoMode === "frames") frameReceipts.push(...uploaded);

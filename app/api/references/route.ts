@@ -1,6 +1,6 @@
 import { getServerConfig } from '../../../lib/config.ts';
 import { error, isAllowedOrigin, json } from '../../../lib/http.ts';
-import { MAX_IMAGE_BYTES } from '../../../lib/generation-limits.ts';
+import { MAX_IMAGE_BYTES, MAX_PREPARED_EDGE, PREPARED_IMAGE_TYPES } from '../../../lib/generation-limits.ts';
 import { ProviderError, createUploadUrl, uploadImage } from '../../../lib/higgsfield.ts';
 import { getSupabaseConfig } from '../../../lib/supabase.ts';
 import { contentDigest, createReference } from '../../../lib/references.ts';
@@ -78,6 +78,53 @@ export function isWebp(bytes: Uint8Array): boolean {
   return hasImage && offset === bytes.length;
 }
 
+function uint32BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+}
+
+/**
+ * Contenedor PNG básico: firma oficial, IHDR primero de 13 bytes con
+ * dimensiones en 1..2048, chunks acotados, al menos un IDAT no vacío y un
+ * IEND vacío que cierra exactamente el cuerpo. No decodifica píxeles.
+ */
+export function isPng(bytes: Uint8Array): boolean {
+  if (bytes.length < 45) return false;
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (let i = 0; i < signature.length; i += 1) {
+    if (bytes[i] !== signature[i]) return false;
+  }
+  let offset = 8;
+  let header = false;
+  let imageData = false;
+  let ended = false;
+  while (offset + 12 <= bytes.length) {
+    const length = uint32BE(bytes, offset);
+    if (length > MAX_IMAGE_BYTES) return false;
+    const dataStart = offset + 8;
+    const end = dataStart + length + 4; // datos + CRC
+    if (end > bytes.length) return false;
+    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+    if (offset === 8) {
+      if (type !== 'IHDR' || length !== 13) return false;
+      const width = uint32BE(bytes, dataStart);
+      const height = uint32BE(bytes, dataStart + 4);
+      if (width < 1 || width > MAX_PREPARED_EDGE || height < 1 || height > MAX_PREPARED_EDGE) return false;
+      header = true;
+    } else if (type === 'IHDR') {
+      return false;
+    }
+    if (type === 'IDAT' && length > 0) imageData = true;
+    if (type === 'IEND') {
+      if (length !== 0) return false;
+      ended = true;
+      offset = end;
+      break;
+    }
+    offset = end;
+  }
+  return header && imageData && ended && offset === bytes.length;
+}
+
 /** Tipo declarado normalizado (parámetros fuera, minúsculas). */
 function mediaType(request: Request): string {
   return (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
@@ -115,9 +162,10 @@ export async function POST(request: Request): Promise<Response> {
     return error('El servicio no está configurado.', 503);
   }
 
-  // Coincidencia robusta: mayúsculas o parámetros sí; otra imagen no.
-  if (mediaType(request) !== 'image/webp') {
-    return error('La foto debe enviarse como WebP (Content-Type image/webp).', 415);
+  // Coincidencia robusta: mayúsculas o parámetros sí; otro tipo no.
+  const type = mediaType(request);
+  if (!(PREPARED_IMAGE_TYPES as readonly string[]).includes(type)) {
+    return error('La foto debe enviarse como WebP o PNG (Content-Type image/webp o image/png).', 415);
   }
 
   let read: ReadResult;
@@ -131,23 +179,31 @@ export async function POST(request: Request): Promise<Response> {
       ? error('La foto supera los 3 MiB.', 413)
       : error('La foto está vacía.', 400);
   }
-  if (!isWebp(read.bytes)) return error('El contenido de la foto no es un WebP válido.', 415);
+  const valid = type === 'image/webp' ? isWebp(read.bytes) : isPng(read.bytes);
+  if (!valid) {
+    return error(
+      type === 'image/webp'
+        ? 'El contenido de la foto no es un WebP válido.'
+        : 'El contenido de la foto no es un PNG válido.',
+      415,
+    );
+  }
 
   try {
-    const target = await createUploadUrl(config.config, 'image/webp');
+    const target = await createUploadUrl(config.config, type);
     // Solo headers devueltos por el proveedor; el MIME debe ser el validado.
     const headers: Record<string, string> = {};
     let hasType = false;
     for (const [name, value] of Object.entries(target.headers)) {
       if (name.toLowerCase() === 'content-type') {
-        if (value.split(';')[0].trim().toLowerCase() !== 'image/webp') {
+        if (value.split(';')[0].trim().toLowerCase() !== type) {
           return error('El proveedor no aceptó el formato de la foto.', 502);
         }
         hasType = true;
       }
       headers[name] = value;
     }
-    if (!hasType) headers['Content-Type'] = 'image/webp';
+    if (!hasType) headers['Content-Type'] = type;
     await uploadImage({ ...target, headers }, read.bytes);
     const reference = createReference(
       config.config.password,
