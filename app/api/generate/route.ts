@@ -18,6 +18,7 @@ import { MAX_VIDEO_REFERENCES, normalizePrompt } from '../../../lib/generation-l
 import { readReference } from '../../../lib/references.ts';
 import { sha256 } from '../../../lib/crypto.ts';
 import { isVideoMode, isVideoResolution, type VideoMode, type VideoResolution } from '../../../lib/video.ts';
+import { isImageMode, type ImageMode } from '../../../lib/image.ts';
 import {
   findGeneration,
   getGeneration,
@@ -260,6 +261,7 @@ export async function POST(request: Request): Promise<Response> {
   const endFrameValues = form.getAll('endFrame');
   const audioValues = form.getAll('audio');
   const referenceValues = form.getAll('reference');
+  const imageModeValues = form.getAll('imageMode');
 
   if (mode === 'image') {
     if (videoModeValues.length > 0) return error('El modo de vídeo solo se admite en vídeo.', 400);
@@ -267,7 +269,32 @@ export async function POST(request: Request): Promise<Response> {
       return error('Los fotogramas solo se admiten en vídeo.', 400);
     }
     if (audioValues.length > 0) return error('El audio solo se admite en vídeo.', 400);
-    if (referenceValues.length > 0) return error('Las referencias solo se admiten en vídeo.', 400);
+    for (const field of ['image_url', 'imageUrl', 'referenceUrl', 'url', 'file']) {
+      if (form.get(field) !== null) {
+        return error('No se admiten URLs ni ficheros directos: adjunta la foto y vuelve a generar.', 400);
+      }
+    }
+  } else if (imageModeValues.length > 0) {
+    return error('El modo de imagen solo se admite en imagen.', 400);
+  }
+
+  let imageMode: ImageMode | undefined;
+  if (mode === 'image') {
+    if (imageModeValues.length > 1) return error('El modo de imagen no puede repetirse.', 400);
+    if (imageModeValues.length === 1) {
+      const value = imageModeValues[0];
+      if (!isImageMode(value)) return error('El modo de imagen no es válido.', 400);
+      imageMode = value;
+      // Los submodos explícitos no admiten campos de Vídeo; sin imageMode se conserva el legado.
+      if (form.getAll('duration').length > 0) {
+        return error('La duración solo se admite en vídeo.', 400);
+      }
+    }
+    // Compatibilidad histórica: sin imageMode el modo Imagen es solo texto.
+    if (imageMode === undefined) imageMode = 'text';
+    if (imageMode === 'text' && referenceValues.length > 0) {
+      return error('El modo Texto no admite foto de origen.', 400);
+    }
   }
 
   let audio: boolean | undefined;
@@ -362,8 +389,29 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
+  let imageReferenceUrl: string | undefined;
+  if (mode === 'image' && imageMode === 'reference') {
+    if (referenceValues.length === 0) return error('Selecciona una foto de origen para generar.', 400);
+    if (referenceValues.length > 1) return error('Solo se admite una foto de origen.', 400);
+    const receipt = readReceipt(config.config.password, session.sid, referenceValues[0]);
+    if (!receipt.ok) return receipt.response;
+    imageReferenceUrl = receipt.url;
+    referenceDigests.push(receipt.digest);
+  }
+
   let fingerprint: string;
-  if (mode === 'video' && videoMode !== undefined) {
+  if (mode === 'image' && imageMode === 'reference') {
+    // Huella por submodo y contenido: nunca URL ni token del recibo.
+    fingerprint = sha256(
+      JSON.stringify({
+        mode: 'image',
+        imageMode: 'reference',
+        prompt: promptText,
+        ratio,
+        image: referenceDigests[0] ?? null,
+      }),
+    );
+  } else if (mode === 'video' && videoMode !== undefined) {
     const explicitFingerprint: Record<string, unknown> = {
       mode,
       videoMode,
@@ -489,6 +537,10 @@ export async function POST(request: Request): Promise<Response> {
         mode,
         prompt: promptText,
         ratio: ratio as string,
+        ...(mode === 'image' && imageMode ? { imageMode } : {}),
+        ...(mode === 'image' && imageMode === 'reference' && imageReferenceUrl
+          ? { imageUrl: imageReferenceUrl }
+          : {}),
         duration,
         resolution,
         videoMode: resolvedVideoMode,

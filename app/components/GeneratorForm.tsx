@@ -8,6 +8,9 @@ import { useReferenceAttachments } from "./use-reference-attachments";
 import { useFrameAttachments } from "./use-frame-attachments";
 import FrameDropzone from "./FrameDropzone";
 import VideoModeSelector from "./VideoModeSelector";
+import ImageModeSelector from "./ImageModeSelector";
+import { useImagePhoto } from "./use-image-photo";
+import type { ImageMode } from "../../lib/image";
 import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import { DEFAULT_VIDEO_RESOLUTION, VIDEO_DURATIONS, VIDEO_RESOLUTIONS, estimateVideoCostUsd, formatUsd, isVideoResolution, type VideoMode, type VideoResolution } from "../../lib/video";
@@ -29,9 +32,11 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
   const [videoMode, setVideoMode] = useState<VideoMode>("text");
+  const [imageMode, setImageMode] = useState<ImageMode>("text");
   const [audio, setAudio] = useState(true);
   const { files, add, remove, reset } = useReferenceAttachments();
   const frames = useFrameAttachments();
+  const photo = useImagePhoto();
   const [message, setMessage] = useState("");
   const [staging, setStaging] = useState(false);
   const mountedRef = useRef(true);
@@ -69,13 +74,36 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
     if (fileInput.current) fileInput.current.value = "";
   };
 
+  // Pegar una foto real en Imagen–Desde una foto; lotes se rechazan sin perder la anterior.
+  const addPhotoFiles = (incoming: File[]): boolean => {
+    setMessage("");
+    if (!incoming.length) return false;
+    if (incoming.length > 1) {
+      setMessage("Adjunta o pega una sola foto.");
+      return false;
+    }
+    const problem = photo.setPhoto(incoming[0]);
+    if (problem) {
+      setMessage(problem);
+      return false;
+    }
+    return true;
+  };
+
   // Pegar en Vídeo (solo Referencias): fotos reales se acumulan; el texto sigue nativo.
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!isVideo || videoMode !== "references" || stagingRef.current) return;
+    if (stagingRef.current) return;
     const images = imageFilesFromClipboard(event.clipboardData);
     if (!images.length) return;
+    if (isVideo) {
+      if (videoMode !== "references") return;
+      event.preventDefault();
+      addFiles(images);
+      return;
+    }
+    if (imageMode !== "reference") return;
     event.preventDefault();
-    addFiles(images);
+    addPhotoFiles(images);
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -108,6 +136,8 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
         files: isVideo && videoMode === "references" ? files.map((item) => item.file) : [],
         startFrame: isFrames ? currentFrames.start?.file ?? null : null,
         endFrame: isFrames ? currentFrames.end?.file ?? null : null,
+        imageMode: isVideo ? undefined : imageMode,
+        imagePhoto: !isVideo && imageMode === "reference" ? photo.getState()?.file ?? null : null,
       });
       // Una resolución tardía no navega desde un formulario ya desmontado.
       if (!mountedRef.current) return;
@@ -115,6 +145,7 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
         setPrompt("");
         reset();
         frames.reset();
+        if (!isVideo && imageMode === "reference") photo.remove();
         if (fileInput.current) fileInput.current.value = "";
         // El primer envío abre /chat al despachar, sin esperar la respuesta del POST.
         if (pathname !== "/chat") router.push("/chat");
@@ -149,6 +180,13 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
           onChange={(next) => { setVideoMode(next); setMessage(""); }}
         />
       )}
+      {!isVideo && (
+        <ImageModeSelector
+          value={imageMode}
+          disabled={staging}
+          onChange={(next) => { setImageMode(next); setMessage(""); }}
+        />
+      )}
 
       <form className={"editor" + (isVideo ? "" : " mode-imagen")} onSubmit={submit} noValidate>
         <label className="sr-only" htmlFor="prompt">Describe lo que quieres generar</label>
@@ -171,6 +209,24 @@ export default function GeneratorForm({ authenticated, onRequireLogin }: Props) 
         >
           {used} / {MAX_PROMPT_CHARS}
         </span>
+
+        {!isVideo && imageMode === "reference" && (
+          <div className="frame-grid image-photo-grid">
+            <FrameDropzone
+              label="Foto de origen"
+              idSuffix="image"
+              previewUrl={photo.photo?.url}
+              disabled={staging}
+              onFile={(file) => photo.setPhoto(file)}
+              onFiles={addPhotoFiles}
+              onRemove={() => { photo.remove(); setMessage(""); }}
+              onError={setMessage}
+              placeholder="Arrastra una foto o pulsa para elegirla"
+              helpId="image-photo-help"
+            />
+            <p id="image-photo-help" className="image-photo-help">JPG, PNG o WebP. Arrastra, pega o elige una sola foto; se sube al pulsar Generar.</p>
+          </div>
+        )}
 
         {isVideo && videoMode === "references" && (
           <div className="ref-space">

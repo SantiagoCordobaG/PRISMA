@@ -491,3 +491,15 @@ video.refine-media { max-height: min(420px, 50dvh); }
   .chat-composer-actions .select select { padding-left: 8px; padding-right: 24px; }
   .chat-composer-actions .select svg { right: 8px; }
 }
+
+/* v15 · Imagen–Desde una foto: foto de origen compacta fuera de Opciones */
+.chat-image-photo-grid { grid-template-columns: minmax(0, 1fr); margin: 2px 0 2px; max-width: 360px; width: 100%; }
+.chat-image-photo-grid .frame-label { font-size: 10.5px; }
+.chat-image-photo-grid .frame-dropzone { border-radius: 8px; }
+.chat-image-photo-grid .frame-drop { height: 52px; font-size: 10.5px; }
+.chat-image-photo-grid .frame-remove { width: 24px; height: 24px; font-size: 12px; }
+.chat-image-photo-grid .image-photo-help { font-size: 10.5px; }
+@media (max-width: 719px) {
+  .chat-image-modes .video-mode-tab { height: 44px; min-width: 44px; padding: 0 12px; }
+  .chat-image-photo-grid .frame-remove { width: 44px; height: 44px; font-size: 16px; }
+}

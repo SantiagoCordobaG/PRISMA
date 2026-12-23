@@ -199,3 +199,21 @@ test('check-soul simulado usa solo el endpoint de estimación y no imprime secre
   assert.match(errors[0], /HTTP 401/);
   assert.equal(errors[0].includes('secreto-que-no-sale'), false);
 });
+
+// v15 · Mapeo directo de Imagen–Desde una foto
+test('endpointFor y bodyFor distinguen Imagen Texto e Imagen Desde una foto', async () => {
+  const { endpointFor, bodyFor } = await import('../lib/higgsfield.ts');
+  const base = { mode: 'image' as const, prompt: 'Un jarrón', ratio: '1:1' };
+  assert.equal(endpointFor(base), 'https://api.higgsfield.ai/higgsfield-ai/soul/v2/standard');
+  assert.deepEqual(bodyFor(base), { prompt: 'Un jarrón', aspect_ratio: '1:1' });
+  assert.equal(endpointFor({ ...base, imageMode: 'text' }), 'https://api.higgsfield.ai/higgsfield-ai/soul/v2/standard');
+  assert.deepEqual(bodyFor({ ...base, imageMode: 'text' }), { prompt: 'Un jarrón', aspect_ratio: '1:1' });
+  assert.equal(
+    endpointFor({ ...base, imageMode: 'reference', imageUrl: 'https://cdn.example.com/a.webp' }),
+    'https://api.higgsfield.ai/higgsfield-ai/soul/v2/image-to-image',
+  );
+  assert.deepEqual(
+    bodyFor({ ...base, imageMode: 'reference', imageUrl: 'https://cdn.example.com/a.webp' }),
+    { prompt: 'Un jarrón', aspect_ratio: '1:1', image_url: 'https://cdn.example.com/a.webp' },
+  );
+});

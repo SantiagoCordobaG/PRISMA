@@ -4,25 +4,31 @@ import { useRef, useState } from "react";
 import { validateImageFile } from "./image-prep";
 
 type Props = {
-  label: "Fotograma inicial" | "Fotograma final";
+  label: string;
   previewUrl?: string | null;
   disabled?: boolean;
   onFile: (file: File) => string | null | void;
+  /** Si se aporta, recibe todos los archivos soltados para detectar lotes. */
+  onFiles?: (files: File[]) => void;
   onRemove?: () => void;
   onError?: (message: string) => void;
+  idSuffix?: string;
+  placeholder?: string;
+  helpId?: string;
 };
 
 /**
  * Zona discontinua de fotograma: clic, selector y arrastrar/soltar con
  * vista previa, reemplazo, eliminación y validación previa al uso.
  */
-export default function FrameDropzone({ label, previewUrl, disabled, onFile, onRemove, onError }: Props) {
+export default function FrameDropzone({ label, previewUrl, disabled, onFile, onFiles, onRemove, onError, idSuffix, placeholder, helpId }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [localError, setLocalError] = useState("");
   const off = Boolean(disabled);
-  const inputId = `frame-input-${label === "Fotograma inicial" ? "start" : "end"}`;
-  const labelId = `frame-label-${label === "Fotograma inicial" ? "start" : "end"}`;
+  const suffix = idSuffix ?? (label === "Fotograma inicial" ? "start" : "end");
+  const inputId = `frame-input-${suffix}`;
+  const labelId = `frame-label-${suffix}`;
 
   const acceptFile = (file: File | undefined | null) => {
     if (!file || off) return;
@@ -42,7 +48,13 @@ export default function FrameDropzone({ label, previewUrl, disabled, onFile, onR
   };
 
   const onInput = (list: FileList | null) => {
-    acceptFile(list?.[0] ?? null);
+    const selected = Array.from(list ?? []);
+    if (onFiles) {
+      // En Imagen el padre valida y anuncia un único error (igual que al pegar).
+      if (selected.length > 0) onFiles(selected);
+    } else {
+      acceptFile(selected[0] ?? null);
+    }
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -73,14 +85,19 @@ export default function FrameDropzone({ label, previewUrl, disabled, onFile, onR
           if (off) return;
           event.preventDefault();
           setDragging(false);
-          acceptFile(event.dataTransfer.files?.[0] ?? null);
+          const dropped = Array.from(event.dataTransfer.files ?? []);
+          if (onFiles) {
+            if (dropped.length > 0) onFiles(dropped);
+          } else {
+            acceptFile(dropped[0] ?? null);
+          }
         }}
       >
         <button
           type="button"
           className="frame-drop"
           aria-label={previewUrl ? `Reemplazar ${label.toLowerCase()}` : `Añadir ${label.toLowerCase()}`}
-          aria-describedby={labelId}
+          aria-describedby={helpId ? `${labelId} ${helpId}` : labelId}
           disabled={off}
           tabIndex={off ? -1 : 0}
           onClick={() => { if (!off) inputRef.current?.click(); }}
@@ -89,7 +106,7 @@ export default function FrameDropzone({ label, previewUrl, disabled, onFile, onR
             <img src={previewUrl} alt={`Vista previa de ${label.toLowerCase()}`} />
           ) : (
             <span className="frame-placeholder">
-              {off ? "Añade primero el fotograma inicial" : "Arrastra una foto o pulsa para elegirla"}
+              {off ? "Añade primero el fotograma inicial" : placeholder ?? "Arrastra una foto o pulsa para elegirla"}
             </span>
           )}
         </button>

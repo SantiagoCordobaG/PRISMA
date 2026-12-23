@@ -832,3 +832,170 @@ test('fingerprint explícito cambia con fotograma final, audio u orden; mismas U
   assert.equal(otherMode.status, 422);
   assert.equal(calls.length, 3);
 });
+
+// v15 · Imagen–Desde una foto (SOUL V2 Image-to-Image)
+const IMAGE_TEXT = { mode: 'image', prompt: 'Un jarrón', ratio: '4:3' };
+
+test('imagen reference usa image-to-image, payload exacto, reserva image y resultado images', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const token = receipt('https://cdn.example.com/source.webp', new Uint8Array([31, 32]), sid);
+  const data = form({ ...IMAGE_TEXT, imageMode: 'reference' });
+  data.append('reference', token);
+  const response = await POST(post(data, { cookie }));
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.ok(payload.ticket);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/higgsfield-ai/soul/v2/image-to-image');
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+    prompt: 'Un jarrón',
+    aspect_ratio: '4:3',
+    image_url: 'https://cdn.example.com/source.webp',
+  });
+  assert.equal(fakeRows().length, 1);
+  assert.equal(fakeRows()[0].mode, 'image');
+  assert.equal(fakeRows()[0].prompt, 'Un jarrón');
+
+  mockFetch(() => ok({
+    status: 'completed',
+    request_id: REQUEST_ID,
+    images: [{ url: 'https://cdn.example.com/result.webp' }],
+  }));
+  const polled = await GET(statusRequest(payload.ticket, cookie));
+  assert.equal(polled.status, 200);
+  assert.deepEqual(await polled.json(), {
+    status: 'completed',
+    url: 'https://cdn.example.com/result.webp',
+  });
+});
+
+test('imagen texto histórico y imageMode=text comparten endpoint, payload y huella', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  assert.equal((await POST(post(form(IMAGE_TEXT), { cookie }))).status, 200);
+  assert.equal((await POST(post(form({ ...IMAGE_TEXT, imageMode: 'text' }), { cookie }))).status, 200);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.url, 'https://api.higgsfield.ai/higgsfield-ai/soul/v2/standard');
+    assert.deepEqual(JSON.parse(String(call.init.body)), { prompt: 'Un jarrón', aspect_ratio: '4:3' });
+  }
+  const expected = sha256(JSON.stringify({
+    mode: 'image',
+    prompt: 'Un jarrón',
+    ratio: '4:3',
+    duration: null,
+    resolution: null,
+    image: null,
+  }));
+  assert.equal(fakeRows()[0].fingerprint, expected);
+  assert.equal(fakeRows()[1].fingerprint, expected);
+});
+
+test('imagen reference rechaza ausencia, dos fotos, foto en Texto, recibos inválidos, URLs y ficheros sin reservar ni llamar', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const valid = receipt('https://cdn.example.com/a.webp', new Uint8Array([41]), sid);
+  const tampered = `${valid.slice(0, -1)}${valid.endsWith('A') ? 'B' : 'A'}`;
+  const expired = receipt('https://cdn.example.com/expired.webp', new Uint8Array([41]), sid, 0);
+  const other = receipt('https://cdn.example.com/other.webp', new Uint8Array([41]), 'otra-sesion');
+  const directFile = new File([new Uint8Array([1])], 'a.webp', { type: 'image/webp' });
+
+  const cases: Array<[FormData, number]> = [];
+  const refForm = (fields: Record<string, string> = {}) =>
+    form({ ...IMAGE_TEXT, imageMode: 'reference', ...fields });
+  cases.push([refForm(), 400]);
+  const two = refForm();
+  two.append('reference', valid);
+  two.append('reference', valid);
+  cases.push([two, 400]);
+  cases.push([withReferences([valid], { ...IMAGE_TEXT, imageMode: 'text' }), 400]);
+  cases.push([withReferences([valid], IMAGE_TEXT), 400]);
+  cases.push([withReferences([''], { ...IMAGE_TEXT, imageMode: 'reference' }), 400]);
+  cases.push([withReferences([tampered], { ...IMAGE_TEXT, imageMode: 'reference' }), 403]);
+  cases.push([withReferences([expired], { ...IMAGE_TEXT, imageMode: 'reference' }), 403]);
+  cases.push([withReferences([other], { ...IMAGE_TEXT, imageMode: 'reference' }), 403]);
+  cases.push([withReferences(['https://cdn.example.com/direct.webp'], { ...IMAGE_TEXT, imageMode: 'reference' }), 403]);
+  const withFile = refForm();
+  withFile.set('reference', directFile as unknown as string);
+  cases.push([withFile, 400]);
+  cases.push([form({ ...IMAGE_TEXT, imageMode: 'reference', image_url: 'https://cdn.example.com/x.webp' }), 400]);
+  cases.push([form({ ...IMAGE_TEXT, imageMode: 'reference', url: 'https://cdn.example.com/x.webp' }), 400]);
+
+  cases.push([withReferences([valid], { ...IMAGE_TEXT, imageMode: 'reference', duration: '30' }), 400]);
+  cases.push([form({ ...IMAGE_TEXT, imageMode: 'text', duration: '30' }), 400]);
+  for (const [data, expected] of cases) {
+    const response = await POST(post(data, { cookie }));
+    assert.equal(response.status, expected);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(fakeRows().length, 0);
+});
+
+test('imageMode inválido, repetido, en Vídeo o mezclado con campos de Vídeo se rechaza sin gastar', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const valid = receipt('https://cdn.example.com/a.webp', new Uint8Array([51]), sid);
+  const cases: FormData[] = [
+    form({ ...IMAGE_TEXT, imageMode: 'photo' }),
+    form({ ...IMAGE_TEXT, imageMode: '' }),
+    form({ ...VIDEO, imageMode: 'text' }),
+    form({ ...IMAGE_TEXT, imageMode: 'reference', videoMode: 'text' }),
+    form({ ...IMAGE_TEXT, imageMode: 'reference', startFrame: valid }),
+    form({ ...IMAGE_TEXT, imageMode: 'reference', endFrame: valid }),
+    form({ ...IMAGE_TEXT, imageMode: 'reference', audio: 'true' }),
+    form({ ...IMAGE_TEXT, imageMode: 'reference', resolution: '720p' }),
+  ];
+  const dup = form({ ...IMAGE_TEXT, imageMode: 'reference' });
+  dup.append('imageMode', 'text');
+  dup.append('reference', valid);
+  cases.push(dup);
+  const dupVideo = form({ ...VIDEO, videoMode: 'text' });
+  dupVideo.append('imageMode', 'text');
+  cases.push(dupVideo);
+  for (const data of cases) {
+    const response = await POST(post(data, { cookie }));
+    assert.equal(response.status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(fakeRows().length, 0);
+});
+
+test('idempotencia de Imagen–Desde una foto: misma huella con otra URL/recibo no reenvía; otro digest o submodo → 422', async () => {
+  mockFetch(submitOk);
+  const cookie = cookieFor();
+  const sid = sessionSid(cookie);
+  const digestBytes = new Uint8Array([61, 62]);
+  const firstToken = receipt('https://cdn.example.com/first.webp', digestBytes, sid);
+  const secondToken = receipt('https://cdn.example.com/second.webp', digestBytes, sid);
+  const otherDigest = receipt('https://cdn.example.com/first.webp', new Uint8Array([63]), sid);
+  const idem = nextIdem();
+
+  const first = await POST(post(withReferences([firstToken], { ...IMAGE_TEXT, imageMode: 'reference' }), { cookie, idem }));
+  assert.equal(first.status, 200);
+  const firstPayload = await first.json();
+  const second = await POST(post(withReferences([secondToken], { ...IMAGE_TEXT, imageMode: 'reference' }), { cookie, idem }));
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), firstPayload);
+  assert.equal(calls.length, 1);
+
+  const differentDigest = await POST(post(withReferences([otherDigest], { ...IMAGE_TEXT, imageMode: 'reference' }), { cookie, idem: nextIdem() }));
+  assert.equal(differentDigest.status, 200);
+  const expected = sha256(JSON.stringify({
+    mode: 'image',
+    imageMode: 'reference',
+    prompt: 'Un jarrón',
+    ratio: '4:3',
+    image: contentDigest(digestBytes),
+  }));
+  assert.equal(fakeRows()[0].fingerprint, expected);
+
+  const sameKeyOtherDigest = await POST(post(withReferences([otherDigest], { ...IMAGE_TEXT, imageMode: 'reference' }), { cookie, idem }));
+  assert.equal(sameKeyOtherDigest.status, 422);
+  const sameKeyOtherSubmode = await POST(post(form({ ...IMAGE_TEXT, imageMode: 'text' }), { cookie, idem }));
+  assert.equal(sameKeyOtherSubmode.status, 422);
+  assert.equal(calls.length, 2);
+});

@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
 import type { VideoMode } from "../../lib/video";
+import type { ImageMode } from "../../lib/image";
 import { PrepError, SessionExpiredError, prepareReferenceImage, uploadReference } from "./image-prep";
 
 export type TurnKind = "video" | "image";
@@ -36,6 +37,8 @@ export type SubmitInput = {
   audio?: boolean;
   startFrame?: File | null;
   endFrame?: File | null;
+  imageMode?: ImageMode;
+  imagePhoto?: File | null;
 };
 
 // Resultado discriminado: cada formulario decide si limpia, conserva o pide login.
@@ -268,7 +271,21 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
       }
       const isVideo = input.mode === "video";
       if (!isVideo && (input.files.length > 0 || input.startFrame || input.endFrame)) {
-        return { kind: "invalid", message: "El modo Imagen solo admite texto." };
+        return { kind: "invalid", message: "El modo Imagen solo admite texto o una foto de origen." };
+      }
+      if (isVideo && input.imagePhoto) {
+        return { kind: "invalid", message: "El modo Vídeo no admite la foto de Imagen." };
+      }
+      let imagePhotoFile: File | null = null;
+      if (!isVideo) {
+        if (input.imageMode === "reference") {
+          if (!input.imagePhoto) {
+            return { kind: "invalid", message: "Añade una foto de origen para generar." };
+          }
+          imagePhotoFile = input.imagePhoto;
+        } else if (input.imagePhoto) {
+          return { kind: "invalid", message: "El modo Texto no admite foto de origen." };
+        }
       }
       let referenceFiles: File[] = [];
       let frameFiles: File[] = [];
@@ -338,8 +355,12 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
         const references: string[] = [];
         const frameReceipts: string[] = [];
         const uploaded: string[] = [];
-        // Un archivo cada vez, en orden: inicial→final o referencias en orden.
-        const queue = isVideo && input.videoMode === "frames" ? frameFiles : referenceFiles;
+        // Un archivo cada vez, en orden: inicial→final, referencias o foto de origen.
+        const queue = isVideo && input.videoMode === "frames"
+          ? frameFiles
+          : imagePhotoFile
+            ? [imagePhotoFile]
+            : referenceFiles;
         for (const file of queue) {
           if (!mounted.current || epoch.current !== runEpoch) {
             aborts.current.delete(id);
@@ -360,6 +381,10 @@ export default function ChatProvider({ children }: { children: React.ReactNode }
         body.append("mode", kind);
         body.append("prompt", text);
         body.append("ratio", input.ratio);
+        if (kind === "image") {
+          if (input.imageMode !== undefined) body.append("imageMode", input.imageMode);
+          if (input.imageMode === "reference" && references[0]) body.append("reference", references[0]);
+        }
         if (kind === "video") {
           body.append("duration", input.duration);
           body.append("resolution", input.resolution);

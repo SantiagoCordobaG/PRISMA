@@ -40,11 +40,15 @@ async function callProvider(stage: ProviderStage, call: () => Promise<Response>)
 }
 
 import type { VideoMode, VideoResolution } from './video.ts';
+import type { ImageMode } from './image.ts';
 
 export type GenerationInput = {
   mode: 'video' | 'image';
   prompt: string;
   ratio: string;
+  imageMode?: ImageMode;
+  /** URL validada del recibo de la foto, solo en imageMode=reference. */
+  imageUrl?: string;
   duration?: number;
   resolution?: VideoResolution;
   videoMode?: VideoMode;
@@ -106,7 +110,10 @@ export function statusUrlFor(requestId: string): string {
 }
 
 export function endpointFor(input: GenerationInput): string {
-  if (input.mode === 'image') return `${HF_API_BASE}/higgsfield-ai/soul/v2/standard`;
+  if (input.mode === 'image') {
+    if (input.imageMode === 'reference') return `${HF_API_BASE}/higgsfield-ai/soul/v2/image-to-image`;
+    return `${HF_API_BASE}/higgsfield-ai/soul/v2/standard`;
+  }
   if (input.videoMode === 'text') return `${HF_API_BASE}/alibaba/wan-3.0/text-to-video`;
   if (input.videoMode === 'frames') return `${HF_API_BASE}/alibaba/wan-3.0/image-to-video`;
   if (input.videoMode === 'references') return `${HF_API_BASE}/alibaba/wan-3.0/reference-to-video`;
@@ -121,7 +128,9 @@ export function endpointFor(input: GenerationInput): string {
 
 export function bodyFor(input: GenerationInput): Record<string, unknown> {
   if (input.mode === 'image') {
-    return { prompt: input.prompt, aspect_ratio: input.ratio };
+    const body: Record<string, unknown> = { prompt: input.prompt, aspect_ratio: input.ratio };
+    if (input.imageMode === 'reference' && input.imageUrl) body.image_url = input.imageUrl;
+    return body;
   }
   const body: Record<string, unknown> = { prompt: input.prompt, aspect_ratio: input.ratio };
   if (input.duration !== undefined) body.duration = input.duration;

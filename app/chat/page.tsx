@@ -8,12 +8,15 @@ import LoginDialog from "../components/LoginDialog";
 import RefineFrame, { type FrameMeta } from "../components/RefineFrame";
 import FrameDropzone from "../components/FrameDropzone";
 import VideoModeSelector from "../components/VideoModeSelector";
+import ImageModeSelector from "../components/ImageModeSelector";
+import { useImagePhoto } from "../components/use-image-photo";
 import { useFrameAttachments } from "../components/use-frame-attachments";
 import { inferVideoRatio, inferVideoResolution } from "../components/video-frame";
 import { useChat, type ChatTurn } from "../components/ChatProvider";
 import { validateImageFile } from "../components/image-prep";
 import { imageFilesFromClipboard } from "../../lib/clipboard-images";
 import { MAX_PROMPT_CHARS, MAX_VIDEO_REFERENCES, promptLength } from "../../lib/generation-limits";
+import type { ImageMode } from "../../lib/image";
 import {
   DEFAULT_VIDEO_RESOLUTION,
   VIDEO_DURATIONS,
@@ -51,9 +54,11 @@ export default function ChatPage() {
   const [duration, setDuration] = useState("5");
   const [resolution, setResolution] = useState<VideoResolution>(DEFAULT_VIDEO_RESOLUTION);
   const [videoMode, setVideoMode] = useState<VideoMode>("text");
+  const [imageMode, setImageMode] = useState<ImageMode>("text");
   const [audio, setAudio] = useState(true);
   const [files, setFiles] = useState<Attachment[]>([]);
   const frames = useFrameAttachments();
+  const photo = useImagePhoto();
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [staging, setStaging] = useState(false);
@@ -72,6 +77,7 @@ export default function ChatPage() {
   const isVideo = mode === "video";
   const isFrames = isVideo && videoMode === "frames";
   const isReferences = isVideo && videoMode === "references";
+  const isImageReference = !isVideo && imageMode === "reference";
 
   // Drawer: foco dentro mientras está abierto, Escape cierra y devuelve el foco.
   useEffect(() => {
@@ -229,13 +235,35 @@ export default function ChatPage() {
     }
   };
 
-  // Pegar en Vídeo (solo Referencias): fotos reales del evento; el texto sigue nativo.
+  const addPhotoFiles = (incoming: File[]): boolean => {
+    setMessage("");
+    if (!incoming.length) return false;
+    if (incoming.length > 1) {
+      setMessage("Adjunta o pega una sola foto.");
+      return false;
+    }
+    const problem = photo.setPhoto(incoming[0]);
+    if (problem) {
+      setMessage(problem);
+      return false;
+    }
+    return true;
+  };
+
+  // Pegar en Vídeo (solo Referencias) o en Imagen–Desde una foto; el texto sigue nativo.
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!isVideo || !isReferences || stagingRef.current) return;
+    if (stagingRef.current) return;
     const images = imageFilesFromClipboard(event.clipboardData);
     if (!images.length) return;
+    if (isVideo) {
+      if (!isReferences) return;
+      event.preventDefault();
+      if (addFiles(images)) setOptionsOpen(true);
+      return;
+    }
+    if (!isImageReference) return;
     event.preventDefault();
-    if (addFiles(images)) setOptionsOpen(true);
+    addPhotoFiles(images);
   };
 
   const continueVideo = (turn: ChatTurn, frame: File, meta: FrameMeta): string | null => {
@@ -324,6 +352,8 @@ export default function ChatPage() {
         files: isReferences ? files.map((item) => item.file) : [],
         startFrame: isFrames ? frames.getState().start?.file ?? null : null,
         endFrame: isFrames ? frames.getState().end?.file ?? null : null,
+        imageMode: isVideo ? undefined : imageMode,
+        imagePhoto: isImageReference ? photo.getState()?.file ?? null : null,
       });
       if (!mountedRef.current) return;
       if (outcome.kind === "dispatched") {
@@ -331,6 +361,7 @@ export default function ChatPage() {
         setPrompt("");
         resetAttachments();
         frames.reset();
+        if (isImageReference) photo.remove();
       } else if (outcome.kind === "session") {
         setLoginOpen(true);
         setMessage(outcome.message);
@@ -517,6 +548,31 @@ export default function ChatPage() {
                   disabled={staging}
                   onChange={changeVideoMode}
                 />
+              )}
+              {!isVideo && (
+                <ImageModeSelector
+                  className="chat-video-modes chat-image-modes"
+                  value={imageMode}
+                  disabled={staging}
+                  onChange={(next) => { setImageMode(next); setMessage(""); }}
+                />
+              )}
+              {isImageReference && (
+                <div className="frame-grid chat-frame-grid chat-image-photo-grid">
+                  <FrameDropzone
+                    label="Foto de origen"
+                    idSuffix="image"
+                    previewUrl={photo.photo?.url}
+                    disabled={staging}
+                    onFile={(file) => photo.setPhoto(file)}
+                    onFiles={addPhotoFiles}
+                    onRemove={() => { photo.remove(); setMessage(""); }}
+                    onError={setMessage}
+                    placeholder="Arrastra una foto o pulsa para elegirla"
+                    helpId="chat-image-photo-help"
+                  />
+                  <p id="chat-image-photo-help" className="image-photo-help">JPG, PNG o WebP. Arrastra, pega o elige una sola foto; se sube al pulsar Generar.</p>
+                </div>
               )}
               {isFrames && (
                 <div className="frame-grid chat-frame-grid">

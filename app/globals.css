@@ -1095,3 +1095,17 @@ body { margin: 0; }
   .editor .frame-drop { height: 78px; }
   .select-audio select { padding-left: 10px; }
 }
+
+/* --------------------------------------------------------------------------
+   v15 · Imagen–Desde una foto: selector de submodo y foto de origen
+   -------------------------------------------------------------------------- */
+.image-photo-grid { grid-template-columns: minmax(0, 1fr); max-width: 360px; }
+.image-photo-help { margin: 0; color: #b9bcbc; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.editor .image-photo-grid { margin-top: 10px; }
+@media (max-width: 560px) {
+  .editor .image-photo-grid .frame-drop { height: 78px; }
+}
+@media (max-width: 719px) {
+  .image-mode-selector .video-mode-tab { height: 44px; min-width: 44px; padding: 0 14px; }
+  .image-photo-grid .frame-remove { width: 44px; height: 44px; font-size: 16px; }
+}
